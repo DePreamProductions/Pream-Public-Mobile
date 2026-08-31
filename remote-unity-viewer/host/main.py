@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 import logging
-import socket
 import sys
 from pathlib import Path
 
 from . import __version__
 from .capture import create_backend
 from .config import Config
+from .network import collect_report, format_report, local_addresses
 
 log = logging.getLogger("ruv")
 
@@ -33,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--add-root", action="append", default=[], metavar="ORDNER",
                         help="Ordner dauerhaft nach Unity-Projekten durchsuchen (mehrfach moeglich)")
     parser.add_argument("--synthetic", action="store_true", help="Testbild statt echter Bildschirmaufnahme")
+    parser.add_argument("--netzcheck", action="store_true",
+                        help="Prueft, ob dieser Anschluss fuer den Fernzugriff per Router-VPN taugt")
+    parser.add_argument("--qr", metavar="ADRESSE",
+                        help="QR-Code fuer eine beliebige Adresse ausgeben, z.B. 192.168.178.20")
     parser.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"])
     parser.add_argument("--version", action="version", version=f"Remote Unity Viewer {__version__}")
     return parser
@@ -82,27 +86,6 @@ def apply_args(config: Config, args: argparse.Namespace) -> Config:
     return config
 
 
-def local_addresses() -> list[str]:
-    """Best-effort list of LAN addresses this host is reachable on."""
-    addresses: list[str] = []
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    try:
-        probe.connect(("10.255.255.255", 1))  # no packets are sent
-        addresses.append(probe.getsockname()[0])
-    except OSError:
-        pass
-    finally:
-        probe.close()
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            address = info[4][0]
-            if address not in addresses and not address.startswith("127."):
-                addresses.append(address)
-    except OSError:
-        pass
-    return addresses
-
-
 def print_banner(config: Config) -> None:
     port = config.port
     urls = [f"http://{address}:{port}/?t={config.token}" for address in local_addresses()]
@@ -117,7 +100,8 @@ def print_banner(config: Config) -> None:
         print(f"    {url}")
     print(f"{line}")
     print("  Handy im gleichen WLAN: obige Adresse oeffnen oder QR scannen.")
-    print("  Unterwegs: Tailscale o.ae. nutzen - Details in docs/SETUP.md\n")
+    print("  Unterwegs per Router-VPN: erst 'run_host.py --netzcheck' ausfuehren,")
+    print("  Anleitung in docs/FERNZUGRIFF.md\n")
     _print_qr(urls[0])
 
 
@@ -137,6 +121,25 @@ def _print_qr(url: str) -> None:
         log.debug("QR-Code konnte nicht gezeichnet werden", exc_info=True)
 
 
+def build_url(target: str, config: Config) -> str:
+    """Macht aus '192.168.178.20', 'host:9000' oder einer vollen URL eine Adresse."""
+    target = target.strip()
+    if not target.startswith(("http://", "https://")):
+        if ":" not in target.rsplit("/", 1)[-1]:
+            target = f"{target}:{config.port}"
+        target = f"http://{target}"
+    if "/" not in target.split("://", 1)[1]:
+        target += "/"
+    separator = "&" if "?" in target else "?"
+    return f"{target}{separator}t={config.token}"
+
+
+def print_single_qr(target: str, config: Config) -> None:
+    url = build_url(target, config)
+    print(f"\n  {url}\n")
+    _print_qr(url)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(
@@ -150,6 +153,14 @@ def main(argv: list[str] | None = None) -> int:
     apply_args(config, args)
     config.apply_env_overrides()
     config.save()
+
+    if args.netzcheck:
+        print(format_report(collect_report(port=config.port)))
+        return 0
+
+    if args.qr:
+        print_single_qr(args.qr, config)
+        return 0
 
     from .server import create_app
 

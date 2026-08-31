@@ -75,28 +75,22 @@ ist. Im Handy zeigt ein grünes Versions-Abzeichen an, dass es klappt.
 
 ## 5. Unterwegs erreichbar machen
 
-### Empfohlen: Tailscale
+Im WLAN brauchst du dafür nichts. Für unterwegs ist der saubere Weg ein VPN im
+**eigenen Router** – dann ist dein Handy virtuell im Heimnetz und der Viewer
+läuft unter derselben Adresse wie zuhause, ohne fremden Dienst dazwischen.
 
-Kostenlos, kein Portforwarding, Ende-zu-Ende verschlüsselt.
-
-1. [Tailscale](https://tailscale.com/download) auf dem Rechner installieren und anmelden
-2. Tailscale-App auf dem Handy installieren, gleiches Konto
-3. Auf dem Rechner die Tailscale-IP anzeigen: `tailscale ip -4` → z. B. `100.101.102.103`
-4. Am Handy `http://100.101.102.103:8765/?t=DEIN_TOKEN` öffnen
-
-Optional mit HTTPS (nötig, damit sich die PWA installieren lässt):
+Erst prüfen, ob dein Anschluss das kann:
 
 ```bash
-tailscale serve --bg 8765
+python run_host.py --netzcheck
 ```
 
-Dann läuft alles über `https://<rechnername>.<tailnet>.ts.net`.
+Die vollständige Anleitung mit allen Klicks steht in
+[FERNZUGRIFF.md](FERNZUGRIFF.md) – inklusive was zu tun ist, wenn dein Anbieter
+DS-Lite verwendet.
 
-### Nicht empfohlen: Port im Router freigeben
-
-Damit steht der Dienst im offenen Internet. Wenn es doch sein muss: langen Token
-verwenden, einen ungewöhnlichen Port wählen und einen HTTPS-Reverse-Proxy
-(Caddy, nginx) davorsetzen. Ohne HTTPS wird der Token im Klartext übertragen.
+**Nicht empfohlen:** einfach den Port im Router freigeben. Damit steht der
+Dienst offen im Internet und der Token geht unverschlüsselt über die Leitung.
 
 ## 6. Autostart einrichten
 
@@ -138,6 +132,8 @@ Konfiguration liegt in `~/.remote-unity-viewer/config.json` und wird bei
 | `--fps 10 --quality 45 --width 960` | Startwerte für die Bildübertragung |
 | `--monitor 2` | Zweiter Monitor |
 | `--synthetic` | Testbild statt echter Aufnahme (zum Ausprobieren) |
+| `--netzcheck` | Prüft, ob der Fernzugriff per Router-VPN funktionieren kann |
+| `--qr 192.168.178.20` | QR-Code für eine bestimmte Adresse ausgeben |
 
 ## 8. Fehlerbehebung
 

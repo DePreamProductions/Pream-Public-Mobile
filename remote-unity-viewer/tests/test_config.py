@@ -59,3 +59,15 @@ def test_clamp():
 
 def test_tokens_are_unique():
     assert generate_token() != generate_token()
+
+
+def test_build_url_variants():
+    from host.config import Config
+    from host.main import build_url
+
+    cfg = Config(token="TOK", port=8765)
+    assert build_url("192.168.178.20", cfg) == "http://192.168.178.20:8765/?t=TOK"
+    assert build_url("pc:9000", cfg) == "http://pc:9000/?t=TOK"
+    assert build_url("http://fritz.box:8765", cfg) == "http://fritz.box:8765/?t=TOK"
+    assert build_url("https://x.example/pfad", cfg) == "https://x.example/pfad?t=TOK"
+    assert build_url("http://h/?a=1", cfg) == "http://h/?a=1&t=TOK"

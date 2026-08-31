@@ -61,10 +61,22 @@ python run_host.py --add-root "D:\Unity\Projekte"
 
 ## Unterwegs erreichbar
 
-Im selben WLAN geht es direkt. Von außen **nicht** einfach den Port im Router
-freigeben – der beste Weg ist [Tailscale](https://tailscale.com) (kostenlos,
-kein Portforwarding, verschlüsselt). Schritt für Schritt in
-[docs/SETUP.md](docs/SETUP.md).
+Im WLAN läuft alles rein lokal – kein Konto, kein fremder Server, kein Internet
+nötig. Für unterwegs richtest du ein VPN **in deinem eigenen Router** ein: Dein
+Handy ist dann virtuell im Heimnetz und der Viewer läuft unter derselben
+Adresse wie zuhause. Kein Dienst einer fremden Firma dazwischen.
+
+Zuerst prüfen, ob dein Anschluss das hergibt:
+
+```bash
+python run_host.py --netzcheck
+```
+
+Der Check fragt deinen Router im eigenen Netz nach seiner öffentlichen Adresse
+und sagt dir klar, ob der Weg offen ist – die häufigste Hürde ist DS-Lite, wo
+der Anbieter keine eigene öffentliche IPv4 herausgibt.
+
+Schritt für Schritt: [docs/FERNZUGRIFF.md](docs/FERNZUGRIFF.md)
 
 ## Sicherheitshinweis
 
@@ -93,5 +105,6 @@ Playwright oder Chromium fehlen.
 
 ## Doku
 
-- [docs/SETUP.md](docs/SETUP.md) – Installation, Fernzugriff, Autostart, Fehlerbehebung
+- [docs/SETUP.md](docs/SETUP.md) – Installation, Autostart, Fehlerbehebung
+- [docs/FERNZUGRIFF.md](docs/FERNZUGRIFF.md) – Fernzugriff über den eigenen Router (WireGuard)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – Aufbau, Protokoll, Designentscheidungen
