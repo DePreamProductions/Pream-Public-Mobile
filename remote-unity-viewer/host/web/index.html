@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#11131a">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Remote Unity Viewer</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <button class="icon-btn" id="btn-menu" aria-label="Projekte">&#9776;</button>
+  <span class="status" id="status"><i class="dot" id="dot"></i><span id="status-text">verbinde…</span></span>
+  <span class="stats" id="stats">–</span>
+  <div class="spacer"></div>
+  <button class="icon-btn" id="btn-fullscreen" aria-label="Vollbild">&#9974;</button>
+  <button class="icon-btn" id="btn-settings" aria-label="Einstellungen">&#9881;</button>
+</header>
+
+<main class="stage" id="stage">
+  <canvas id="screen" width="1280" height="720"></canvas>
+
+  <div class="overlay" id="overlay">
+    <div class="stick" id="stick" hidden>
+      <div class="stick-base"><div class="stick-knob" id="stick-knob"></div></div>
+    </div>
+    <div class="action-pad" id="action-pad" hidden>
+      <button class="pad-btn" data-key="space">Space</button>
+      <button class="pad-btn" data-key="shift">Sprint</button>
+      <button class="pad-btn" data-key="e">E</button>
+      <button class="pad-btn" data-key="f">F</button>
+    </div>
+    <div class="select-box" id="select-box" hidden></div>
+  </div>
+
+  <div class="hint" id="hint" hidden></div>
+</main>
+
+<footer class="toolbar">
+  <div class="row">
+    <button class="tool" id="btn-mode" data-mode="direct">Direkt</button>
+    <button class="tool" id="btn-hold">Maus halten</button>
+    <button class="tool" id="btn-rightclick">Rechtsklick</button>
+    <button class="tool" id="btn-pad">Gamepad</button>
+    <button class="tool" id="btn-keyboard">Tastatur</button>
+  </div>
+  <div class="row">
+    <button class="tool accent" data-shortcut="play">&#9654; Play</button>
+    <button class="tool" data-shortcut="pause">&#10074;&#10074; Pause</button>
+    <button class="tool" data-shortcut="step">&#9193; Step</button>
+    <button class="tool" data-shortcut="save">Speichern</button>
+    <button class="tool" data-key-tap="esc">Esc</button>
+    <button class="tool danger" id="btn-release">Tasten lösen</button>
+  </div>
+</footer>
+
+<input id="kbd-proxy" class="kbd-proxy" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="Tastatureingabe">
+
+<!-- Einstellungen -->
+<aside class="panel" id="panel-settings" hidden>
+  <div class="panel-head">
+    <h2>Einstellungen</h2>
+    <button class="icon-btn" data-close="panel-settings">&times;</button>
+  </div>
+  <div class="panel-body">
+    <label class="field">
+      <span>Bildrate <b id="lbl-fps">15</b> fps</span>
+      <input type="range" id="set-fps" min="1" max="60" step="1" value="15">
+    </label>
+    <label class="field">
+      <span>Qualität <b id="lbl-quality">65</b></span>
+      <input type="range" id="set-quality" min="10" max="95" step="5" value="65">
+    </label>
+    <label class="field">
+      <span>Breite <b id="lbl-width">1280</b> px</span>
+      <input type="range" id="set-width" min="480" max="2560" step="80" value="1280">
+    </label>
+    <label class="field">
+      <span>Monitor</span>
+      <select id="set-monitor"></select>
+    </label>
+    <label class="field row-inline">
+      <input type="checkbox" id="set-idle" checked>
+      <span>Standbilder überspringen (spart Datenvolumen)</span>
+    </label>
+    <label class="field">
+      <span>Trackpad-Empfindlichkeit <b id="lbl-sens">1.5</b>&times;</span>
+      <input type="range" id="set-sens" min="0.5" max="4" step="0.1" value="1.5">
+    </label>
+    <div class="field">
+      <button class="tool wide" id="btn-region">Bildausschnitt wählen</button>
+      <button class="tool wide" id="btn-region-reset">Ganzer Monitor</button>
+    </div>
+    <div class="field">
+      <button class="tool wide" id="btn-wakelock">Display anlassen: aus</button>
+      <button class="tool wide danger" id="btn-forget">Token vergessen</button>
+    </div>
+    <p class="muted" id="host-info">–</p>
+  </div>
+</aside>
+
+<!-- Projekte -->
+<aside class="panel left" id="panel-projects" hidden>
+  <div class="panel-head">
+    <h2>Unity-Projekte</h2>
+    <button class="icon-btn" id="btn-refresh" title="Neu suchen">&#8635;</button>
+    <button class="icon-btn" data-close="panel-projects">&times;</button>
+  </div>
+  <div class="panel-body">
+    <p class="muted" id="projects-note">Lade…</p>
+    <ul class="project-list" id="project-list"></ul>
+  </div>
+</aside>
+
+<div class="scrim" id="scrim" hidden></div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

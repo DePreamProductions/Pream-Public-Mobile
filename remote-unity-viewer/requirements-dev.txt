@@ -1,0 +1,7 @@
+-r requirements.txt
+pytest>=8.0
+httpx>=0.27
+
+# Optional: enables the browser end-to-end tests in tests/test_ui_e2e.py.
+# Without it those tests skip themselves.
+playwright>=1.40

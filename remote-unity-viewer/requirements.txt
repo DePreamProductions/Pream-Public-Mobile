@@ -1,0 +1,7 @@
+# Host agent runtime dependencies
+fastapi>=0.110
+uvicorn[standard]>=0.27
+pillow>=10.0
+mss>=9.0
+pynput>=1.7
+qrcode>=7.4
