@@ -5,7 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { getDb } from './src/db';
 import type { RootStackParamList, TabParamList } from './src/navigation';
@@ -42,6 +42,12 @@ const TAB_ICONS: Record<string, string> = {
 };
 
 function Tabs() {
+  // Ab Android 15 zeichnen Apps zwingend randlos. Ohne diesen Abstand läge die
+  // Tab-Leiste unter der Systemnavigation (Gestenbalken bzw. Zurück/Home) und
+  // wäre nicht bedienbar.
+  const insets = useSafeAreaInsets();
+  const barHeight = 62 + insets.bottom;
+
   return (
     <Tab.Navigator
       screenOptions={({ route }) => ({
@@ -51,9 +57,9 @@ function Tabs() {
         tabBarStyle: {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
-          height: 62,
+          height: barHeight,
           paddingTop: 6,
-          paddingBottom: 8,
+          paddingBottom: insets.bottom + 8,
         },
         tabBarLabelStyle: { fontSize: 11, fontWeight: '600' },
         tabBarIcon: ({ focused }) => (

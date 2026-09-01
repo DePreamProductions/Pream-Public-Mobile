@@ -53,6 +53,13 @@
           "photosPermission": "Damit kannst du vorhandene Fotos als Referenzbilder für die Wiedererkennung auswählen.",
           "microphonePermission": false
         }
+      ],
+      [
+        "expo-navigation-bar",
+        {
+          "style": "light",
+          "enforceContrast": true
+        }
       ]
     ]
   }

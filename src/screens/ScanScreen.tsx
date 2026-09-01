@@ -119,7 +119,8 @@ export default function ScanScreen() {
         onBarcodeScanned={mode === 'barcode' ? handleBarcode : undefined}
       />
 
-      <SafeAreaView style={styles.overlay} edges={['top', 'bottom']} pointerEvents="box-none">
+      {/* Nur 'top': den unteren Rand deckt bereits die Tab-Leiste ab. */}
+      <SafeAreaView style={styles.overlay} edges={['top']} pointerEvents="box-none">
         <View style={styles.topBar} pointerEvents="box-none">
           <View style={styles.modeSwitch}>
             <ModeTab label="Barcode" active={mode === 'barcode'} onPress={() => setMode('barcode')} />
