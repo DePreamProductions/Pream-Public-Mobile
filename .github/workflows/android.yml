@@ -1,0 +1,68 @@
+name: Android APK
+
+# Baut eine installierbare APK. Manuell über "Run workflow" auslösbar,
+# bei jedem Push auf den Feature-Branch, und bei einem Tag v* landet die
+# APK zusätzlich in einem GitHub-Release.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/action-figures-collection-app-y9ysa4]
+    tags: ['v*']
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Abhängigkeiten installieren
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit
+
+      - name: Tests der Bilderkennung
+        run: node --experimental-strip-types scripts/test-imagehash.ts
+
+      - name: Natives Android-Projekt erzeugen
+        run: npx expo prebuild --platform android --no-install
+
+      - name: APK bauen
+        working-directory: android
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: APK umbenennen
+        run: |
+          mkdir -p artifacts
+          cp android/app/build/outputs/apk/release/app-release.apk \
+             "artifacts/FigureScan-${GITHUB_SHA::7}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: figurescan-apk
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Release anlegen (nur bei Tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.apk
+          generate_release_notes: true

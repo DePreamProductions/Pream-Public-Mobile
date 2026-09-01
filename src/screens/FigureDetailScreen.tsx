@@ -1,0 +1,442 @@
+import { Image } from 'expo-image';
+import * as Haptics from 'expo-haptics';
+import { useCallback, useState } from 'react';
+import { useFocusEffect } from '@react-navigation/native';
+import {
+  ActivityIndicator,
+  Alert,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+
+import { StatusBadge } from '../components/FigureCard';
+import { Button, Card, Row, SectionTitle } from '../components/ui';
+import {
+  addSignature,
+  clearStatus,
+  deleteFigure,
+  deleteSignature,
+  getFigure,
+  listSignaturesFor,
+  setStatus,
+} from '../db/repo';
+import {
+  CONDITION_META,
+  STATUS_META,
+  STATUS_ORDER,
+  daysUntil,
+  isUpcoming,
+  type FigureWithItem,
+  type Signature,
+  type Status,
+} from '../db/types';
+import { formatDate, formatMoney, formatRelativeDays } from '../lib/format';
+import { askImageSource, pickImage } from '../lib/pickImage';
+import { deletePhoto, persistPhoto } from '../lib/photos';
+import { signatureFromUri } from '../lib/signature';
+import type { ScreenProps } from '../navigation';
+import { colors, radius, spacing } from '../theme';
+
+export default function FigureDetailScreen({ route, navigation }: ScreenProps<'FigureDetail'>) {
+  const { id } = route.params;
+  const [figure, setFigure] = useState<FigureWithItem | null>(null);
+  const [signatures, setSignatures] = useState<Signature[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [addingPhoto, setAddingPhoto] = useState(false);
+
+  const load = useCallback(async () => {
+    const [row, sigs] = await Promise.all([getFigure(id), listSignaturesFor(id)]);
+    setFigure(row);
+    setSignatures(sigs);
+    setLoading(false);
+    if (row) navigation.setOptions({ title: row.name });
+  }, [id, navigation]);
+
+  useFocusEffect(
+    useCallback(() => {
+      load();
+    }, [load])
+  );
+
+  const changeStatus = useCallback(
+    async (status: Status) => {
+      if (!figure) return;
+      if (figure.status === status) {
+        await clearStatus(figure.id);
+      } else {
+        await setStatus(figure.id, status, { quantity: figure.quantity ?? undefined });
+      }
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      load();
+    },
+    [figure, load]
+  );
+
+  const changeQuantity = useCallback(
+    async (delta: number) => {
+      if (!figure?.status) return;
+      const next = Math.max(1, (figure.quantity ?? 1) + delta);
+      await setStatus(figure.id, next > 1 ? 'duplicate' : 'owned', { quantity: next });
+      load();
+    },
+    [figure, load]
+  );
+
+  const addReferencePhoto = useCallback(() => {
+    askImageSource(async (source) => {
+      const uri = await pickImage(source);
+      if (!uri || !figure) return;
+      setAddingPhoto(true);
+      try {
+        const signature = await signatureFromUri(uri);
+        const stored = await persistPhoto(uri);
+        await addSignature(figure.id, signature.dhash, signature.hist, stored);
+        load();
+      } catch (error) {
+        Alert.alert(
+          'Referenzfoto fehlgeschlagen',
+          error instanceof Error ? error.message : 'Das Bild konnte nicht ausgewertet werden.'
+        );
+      } finally {
+        setAddingPhoto(false);
+      }
+    });
+  }, [figure, load]);
+
+  const removeReferencePhoto = useCallback(
+    (signature: Signature) => {
+      Alert.alert('Referenzfoto entfernen?', 'Die Erkennung verliert dieses Vergleichsbild.', [
+        { text: 'Abbrechen', style: 'cancel' },
+        {
+          text: 'Entfernen',
+          style: 'destructive',
+          onPress: async () => {
+            await deleteSignature(signature.id);
+            deletePhoto(signature.photo_uri);
+            load();
+          },
+        },
+      ]);
+    },
+    [load]
+  );
+
+  const remove = useCallback(() => {
+    if (!figure) return;
+    Alert.alert(
+      'Figur löschen?',
+      `„${figure.name}" wird mit allen Referenzfotos entfernt. Das lässt sich nicht rückgängig machen.`,
+      [
+        { text: 'Abbrechen', style: 'cancel' },
+        {
+          text: 'Löschen',
+          style: 'destructive',
+          onPress: async () => {
+            for (const signature of signatures) deletePhoto(signature.photo_uri);
+            deletePhoto(figure.image_uri);
+            await deleteFigure(figure.id);
+            navigation.goBack();
+          },
+        },
+      ]
+    );
+  }, [figure, navigation, signatures]);
+
+  if (loading) {
+    return (
+      <View style={styles.centered}>
+        <ActivityIndicator color={colors.accent} />
+      </View>
+    );
+  }
+
+  if (!figure) {
+    return (
+      <View style={styles.centered}>
+        <Text style={styles.missing}>Diese Figur gibt es nicht mehr.</Text>
+        <Button label="Zurück" variant="secondary" onPress={() => navigation.goBack()} />
+      </View>
+    );
+  }
+
+  const upcoming = isUpcoming(figure.release_date);
+  const meta = figure.status ? STATUS_META[figure.status] : null;
+
+  return (
+    <SafeAreaView style={styles.root} edges={['bottom']}>
+      <ScrollView contentContainerStyle={styles.content}>
+        {figure.image_uri ? (
+          <Image source={{ uri: figure.image_uri }} style={styles.hero} contentFit="cover" />
+        ) : (
+          <View style={[styles.hero, styles.heroEmpty]}>
+            <Text style={styles.heroLetter}>
+              {figure.name.trim().charAt(0).toUpperCase() || '?'}
+            </Text>
+          </View>
+        )}
+
+        <View style={styles.titleBlock}>
+          <Text style={styles.name}>{figure.name}</Text>
+          {[figure.series, figure.manufacturer, figure.scale].filter(Boolean).length > 0 ? (
+            <Text style={styles.subtitle}>
+              {[figure.series, figure.manufacturer, figure.scale].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+          <View style={styles.badgeRow}>
+            <StatusBadge status={figure.status} />
+            {meta ? <Text style={styles.verdictText}>{meta.verdict}</Text> : null}
+          </View>
+        </View>
+
+        {upcoming && figure.release_date ? (
+          <Card style={styles.releaseCard}>
+            <Text style={styles.releaseTitle}>
+              ⏳ Erscheint {formatRelativeDays(daysUntil(figure.release_date))}
+            </Text>
+            <Text style={styles.releaseSub}>{formatDate(figure.release_date)}</Text>
+          </Card>
+        ) : null}
+
+        <Card>
+          <SectionTitle>Status</SectionTitle>
+          <View style={styles.statusGrid}>
+            {STATUS_ORDER.map((status) => {
+              const active = figure.status === status;
+              const statusMeta = STATUS_META[status];
+              return (
+                <Pressable
+                  key={status}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: active }}
+                  onPress={() => changeStatus(status)}
+                  style={({ pressed }) => [
+                    styles.statusButton,
+                    {
+                      borderColor: active ? statusMeta.color : colors.border,
+                      backgroundColor: active ? `${statusMeta.color}22` : colors.surfaceAlt,
+                    },
+                    pressed ? { opacity: 0.75 } : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.statusButtonText,
+                      { color: active ? statusMeta.color : colors.textDim },
+                    ]}
+                  >
+                    {statusMeta.label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          {figure.status ? (
+            <Text style={styles.statusHint}>
+              Nochmal auf den aktiven Status tippen setzt ihn zurück.
+            </Text>
+          ) : null}
+
+          {figure.status === 'owned' || figure.status === 'duplicate' ? (
+            <View style={styles.quantityRow}>
+              <Text style={styles.quantityLabel}>Anzahl</Text>
+              <View style={styles.stepper}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Anzahl verringern"
+                  onPress={() => changeQuantity(-1)}
+                  style={styles.stepperButton}
+                >
+                  <Text style={styles.stepperText}>−</Text>
+                </Pressable>
+                <Text style={styles.quantityValue}>{figure.quantity ?? 1}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Anzahl erhöhen"
+                  onPress={() => changeQuantity(1)}
+                  style={styles.stepperButton}
+                >
+                  <Text style={styles.stepperText}>+</Text>
+                </Pressable>
+              </View>
+            </View>
+          ) : null}
+        </Card>
+
+        <Card>
+          <SectionTitle>Details</SectionTitle>
+          {figure.barcode ? <Row label="Barcode" value={figure.barcode} /> : null}
+          {figure.release_date ? (
+            <Row label="Erscheint" value={formatDate(figure.release_date)} />
+          ) : null}
+          {figure.msrp != null ? <Row label="UVP" value={formatMoney(figure.msrp)} /> : null}
+          {figure.condition ? (
+            <Row label="Zustand" value={CONDITION_META[figure.condition]} />
+          ) : null}
+          {figure.purchase_date ? (
+            <Row label="Gekauft am" value={formatDate(figure.purchase_date)} />
+          ) : null}
+          {figure.purchase_price != null ? (
+            <Row label="Kaufpreis" value={formatMoney(figure.purchase_price)} />
+          ) : null}
+          {figure.storage ? <Row label="Lagerort" value={figure.storage} /> : null}
+          {!figure.barcode &&
+          !figure.release_date &&
+          figure.msrp == null &&
+          !figure.purchase_date &&
+          !figure.storage ? (
+            <Text style={styles.emptyDetail}>Noch keine Details hinterlegt.</Text>
+          ) : null}
+        </Card>
+
+        {figure.notes || figure.item_notes ? (
+          <Card>
+            <SectionTitle>Notizen</SectionTitle>
+            {figure.notes ? <Text style={styles.notes}>{figure.notes}</Text> : null}
+            {figure.item_notes ? (
+              <Text style={[styles.notes, figure.notes ? { marginTop: spacing(3) } : null]}>
+                {figure.item_notes}
+              </Text>
+            ) : null}
+          </Card>
+        ) : null}
+
+        <Card>
+          <SectionTitle>Referenzfotos ({signatures.length})</SectionTitle>
+          <Text style={styles.refHint}>
+            Je mehr Aufnahmen aus verschiedenen Winkeln hier liegen, desto
+            zuverlässiger erkennt der Foto-Scan diese Figur wieder.
+          </Text>
+          {signatures.length > 0 ? (
+            <View style={styles.refGrid}>
+              {signatures.map((signature) => (
+                <Pressable
+                  key={signature.id}
+                  accessibilityRole="button"
+                  accessibilityLabel="Referenzfoto entfernen"
+                  onLongPress={() => removeReferencePhoto(signature)}
+                  style={styles.refItem}
+                >
+                  {signature.photo_uri ? (
+                    <Image
+                      source={{ uri: signature.photo_uri }}
+                      style={styles.refImage}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <View style={[styles.refImage, styles.refImageEmpty]}>
+                      <Text style={styles.refHashText}>{signature.dhash.slice(0, 6)}</Text>
+                    </View>
+                  )}
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+          <Button
+            label={addingPhoto ? 'Wird ausgewertet …' : 'Referenzfoto hinzufügen'}
+            icon="📸"
+            variant="secondary"
+            loading={addingPhoto}
+            onPress={addReferencePhoto}
+            style={{ marginTop: spacing(3) }}
+          />
+          {signatures.length > 0 ? (
+            <Text style={styles.refDeleteHint}>Zum Entfernen ein Bild lange gedrückt halten.</Text>
+          ) : null}
+        </Card>
+
+        <View style={styles.actions}>
+          <Button
+            label="Bearbeiten"
+            icon="✏️"
+            onPress={() => navigation.navigate('EditFigure', { id: figure.id })}
+          />
+          <Button label="Figur löschen" variant="danger" onPress={remove} />
+        </View>
+      </ScrollView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.bg },
+  centered: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing(4),
+    padding: spacing(6),
+  },
+  missing: { color: colors.textDim, fontSize: 15 },
+  content: { padding: spacing(4), gap: spacing(4), paddingBottom: spacing(10) },
+
+  hero: { width: '100%', height: 240, borderRadius: radius.lg, backgroundColor: colors.surfaceAlt },
+  heroEmpty: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: colors.border,
+  },
+  heroLetter: { fontSize: 72, fontWeight: '800', color: colors.textFaint },
+
+  titleBlock: { gap: spacing(1.5) },
+  name: { fontSize: 24, fontWeight: '800', color: colors.text, lineHeight: 30 },
+  subtitle: { fontSize: 14, color: colors.textDim },
+  badgeRow: { flexDirection: 'row', alignItems: 'center', gap: spacing(3), marginTop: spacing(1) },
+  verdictText: { fontSize: 13, color: colors.textDim, flex: 1 },
+
+  releaseCard: { backgroundColor: '#F472B614', borderColor: '#F472B655' },
+  releaseTitle: { fontSize: 15, fontWeight: '800', color: '#F472B6' },
+  releaseSub: { fontSize: 13, color: colors.textDim, marginTop: spacing(1) },
+
+  statusGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing(2) },
+  statusButton: {
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing(3.5),
+    paddingVertical: spacing(2.5),
+  },
+  statusButtonText: { fontSize: 13, fontWeight: '700' },
+  statusHint: { fontSize: 12, color: colors.textFaint, marginTop: spacing(3) },
+
+  quantityRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginTop: spacing(4),
+    paddingTop: spacing(4),
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  quantityLabel: { fontSize: 14, color: colors.textDim, fontWeight: '600' },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: spacing(4) },
+  stepperButton: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepperText: { fontSize: 20, fontWeight: '700', color: colors.text, lineHeight: 24 },
+  quantityValue: { fontSize: 18, fontWeight: '800', color: colors.text, minWidth: 28, textAlign: 'center' },
+
+  emptyDetail: { fontSize: 14, color: colors.textFaint },
+  notes: { fontSize: 14, color: colors.text, lineHeight: 21 },
+
+  refHint: { fontSize: 12, color: colors.textFaint, lineHeight: 18, marginBottom: spacing(3) },
+  refGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing(2) },
+  refItem: { width: 76, height: 76 },
+  refImage: { width: 76, height: 76, borderRadius: radius.sm, backgroundColor: colors.surfaceAlt },
+  refImageEmpty: { alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border },
+  refHashText: { fontSize: 10, color: colors.textFaint, fontWeight: '700' },
+  refDeleteHint: { fontSize: 11, color: colors.textFaint, marginTop: spacing(2.5), textAlign: 'center' },
+
+  actions: { gap: spacing(2.5) },
+});

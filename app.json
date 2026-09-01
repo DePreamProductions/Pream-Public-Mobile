@@ -1,0 +1,59 @@
+{
+  "expo": {
+    "name": "FigureScan",
+    "slug": "figurescan",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "scheme": "figurescan",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#0B0F14",
+    "newArchEnabled": true,
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0B0F14"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "de.pream.figurescan",
+      "infoPlist": {
+        "NSCameraUsageDescription": "FigureScan liest Barcodes auf Verpackungen und fotografiert Figuren, um sie in deiner Sammlung wiederzuerkennen.",
+        "NSPhotoLibraryUsageDescription": "Damit kannst du vorhandene Fotos als Referenzbilder für die Wiedererkennung auswählen.",
+        "NSPhotoLibraryAddUsageDescription": "Damit kann FigureScan aufgenommene Bilder in deiner Fotomediathek sichern."
+      }
+    },
+    "android": {
+      "package": "de.pream.figurescan",
+      "predictiveBackGestureEnabled": false,
+      "adaptiveIcon": {
+        "backgroundColor": "#0B0F14",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "FigureScan liest Barcodes auf Verpackungen und fotografiert Figuren, um sie in deiner Sammlung wiederzuerkennen.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Damit kannst du vorhandene Fotos als Referenzbilder für die Wiedererkennung auswählen.",
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}
