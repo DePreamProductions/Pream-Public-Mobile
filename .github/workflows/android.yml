@@ -1,13 +1,17 @@
 name: Android APK
 
-# Baut eine installierbare APK. Manuell über "Run workflow" auslösbar,
-# bei jedem Push auf den Feature-Branch, und bei einem Tag v* landet die
-# APK zusätzlich in einem GitHub-Release.
+# Baut eine installierbare APK und hängt sie an ein GitHub-Release, damit sie
+# sich direkt vom Handy herunterladen lässt (Actions-Artefakte erfordern einen
+# Login und sind auf Mobilgeräten nicht anklickbar).
 on:
   workflow_dispatch:
   push:
     branches: [claude/action-figures-collection-app-y9ysa4]
     tags: ['v*']
+
+# Wird zwingend gebraucht, damit der Release-Schritt schreiben darf.
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,6 +33,15 @@ jobs:
 
       - uses: android-actions/setup-android@v3
 
+      - name: Gradle-Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          restore-keys: gradle-${{ runner.os }}-
+
       - name: Abhängigkeiten installieren
         run: npm ci
 
@@ -47,22 +60,37 @@ jobs:
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: APK umbenennen
+      # Fester Dateiname, damit der Download-Link dauerhaft gleich bleibt.
+      - name: APK bereitstellen
         run: |
           mkdir -p artifacts
-          cp android/app/build/outputs/apk/release/app-release.apk \
-             "artifacts/FigureScan-${GITHUB_SHA::7}.apk"
+          cp android/app/build/outputs/apk/release/app-release.apk artifacts/FigureScan.apk
+          ls -lh artifacts/
 
       - uses: actions/upload-artifact@v4
         with:
           name: figurescan-apk
-          path: artifacts/*.apk
+          path: artifacts/FigureScan.apk
           if-no-files-found: error
           retention-days: 30
 
-      - name: Release anlegen (nur bei Tags)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Release veröffentlichen
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*.apk
-          generate_release_notes: true
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'android-latest' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/v') && format('FigureScan {0}', github.ref_name) || 'FigureScan – neuester Build' }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          files: artifacts/FigureScan.apk
+          fail_on_unmatched_files: true
+          body: |
+            Installierbare Android-APK zum Sideloaden.
+
+            **Installation:** Unten `FigureScan.apk` antippen, herunterladen und
+            öffnen. Android fragt einmal nach „Installation aus dieser Quelle
+            erlauben" – bestätigen, fertig.
+
+            Beim ersten Start nach der Kamera-Freigabe fragen lassen, dann unter
+            **Einstellungen → Beispieldaten laden** die App ausprobieren.
+
+            Signiert mit dem Debug-Keystore (für Sideload gedacht, nicht für den
+            Play Store). Commit `${{ github.sha }}`.

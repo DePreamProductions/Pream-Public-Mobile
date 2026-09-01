@@ -10,17 +10,29 @@ Alles läuft lokal auf dem Gerät. Kein Konto, kein Server, keine Analyse.
 
 ## App aufs Handy bekommen
 
-### Weg 1 – APK über GitHub Actions (nichts lokal installieren)
+### Weg 1 – direkt vom Handy herunterladen (empfohlen)
 
-1. Im Repository auf **Actions → Android APK → Run workflow** gehen und den
-   Branch `claude/action-figures-collection-app-y9ysa4` wählen.
-2. Lauf abwarten (ca. 10–15 Minuten).
-3. Unten beim Lauf unter **Artifacts** `figurescan-apk` herunterladen und entpacken.
-4. Die `.apk` auf das Android-Handy kopieren und öffnen. Android fragt einmal nach
-   „Installation aus unbekannten Quellen" – bestätigen, fertig.
+Jeder erfolgreiche Build veröffentlicht die APK als GitHub-Release unter einem
+festen Link:
 
-Für einen dauerhaften Download-Link: ein Tag `v1.0.0` pushen, dann hängt die APK
-am GitHub-Release.
+**https://github.com/DePreamProductions/Pream-Public-Mobile/releases/tag/android-latest**
+
+Direkter Download (bleibt dauerhaft gleich):
+
+```
+https://github.com/DePreamProductions/Pream-Public-Mobile/releases/download/android-latest/FigureScan.apk
+```
+
+Link im Handy-Browser öffnen, `FigureScan.apk` antippen, herunterladen, öffnen.
+Android fragt einmal nach „Installation aus dieser Quelle erlauben" – bestätigen,
+fertig. Kein GitHub-Login nötig.
+
+> Die **Artifacts** unten am Actions-Lauf funktionieren dafür *nicht*: sie sind
+> ZIP-Dateien hinter einem API-Redirect, brauchen einen Login und sind in der
+> mobilen Ansicht nicht anklickbar. Deshalb der Umweg über das Release.
+
+Für eine feste Version zusätzlich ein Tag pushen (`git tag v1.0.0 && git push
+origin v1.0.0`) – das erzeugt ein eigenes Release neben `android-latest`.
 
 ### Weg 2 – EAS Build (Expo-Cloud, kostenloses Konto nötig)
 
