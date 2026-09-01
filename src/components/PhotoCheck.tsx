@@ -7,14 +7,11 @@ import { parseColors } from '../lib/colors';
 import { colors, radius, spacing } from '../theme';
 import { Button, SectionTitle } from './ui';
 
-const KIND_COLOR: Record<PhotoKind, string> = {
-  loose: '#34D399',
-  boxed: '#A78BFA',
-  unknown: colors.textFaint,
-};
+/** Eine Quelle für die Farbe je Foto-Art – siehe PHOTO_KIND_META. */
+const kindColor = (kind: PhotoKind) => PHOTO_KIND_META[kind].color;
 
 export function PhotoKindBadge({ kind }: { kind: PhotoKind }) {
-  const tint = KIND_COLOR[kind];
+  const tint = kindColor(kind);
   return (
     <View style={[styles.kindBadge, { borderColor: tint, backgroundColor: `${tint}1F` }]}>
       <Text style={[styles.kindBadgeText, { color: tint }]}>
@@ -93,10 +90,10 @@ export function PhotoCheckCard({
       </View>
 
       <View style={styles.countRow}>
-        <Count label="Ausgepackt" value={counts.loose} tint={KIND_COLOR.loose} />
-        <Count label="Verpackung" value={counts.boxed} tint={KIND_COLOR.boxed} />
+        <Count label="Ausgepackt" value={counts.loose} tint={kindColor('loose')} />
+        <Count label="Verpackung" value={counts.boxed} tint={kindColor('boxed')} />
         {counts.unknown > 0 ? (
-          <Count label="Unklar" value={counts.unknown} tint={KIND_COLOR.unknown} />
+          <Count label="Unklar" value={counts.unknown} tint={kindColor('unknown')} />
         ) : null}
       </View>
 
@@ -116,7 +113,7 @@ export function PhotoCheckCard({
                 <View
                   style={[
                     styles.stripDot,
-                    { backgroundColor: KIND_COLOR[photo.kind] },
+                    { backgroundColor: kindColor(photo.kind) },
                   ]}
                 />
               </View>
@@ -166,7 +163,7 @@ export function PhotoKindPicker({
     <View style={styles.pickerRow}>
       {(['loose', 'boxed', 'unknown'] as PhotoKind[]).map((kind) => {
         const active = value === kind;
-        const tint = KIND_COLOR[kind];
+        const tint = kindColor(kind);
         return (
           <Pressable
             key={kind}

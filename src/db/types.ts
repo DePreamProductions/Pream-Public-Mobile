@@ -23,13 +23,28 @@ export type Condition = 'mib' | 'opened' | 'loose' | 'damaged';
  * Verpackung hilft nicht, eine ausgepackte Figur im Regal wiederzuerkennen –
  * und umgekehrt.
  */
-export type PhotoKind = 'loose' | 'boxed' | 'unknown';
+export type PhotoKind = 'loose' | 'boxed' | 'barcode' | 'unknown';
 
-export const PHOTO_KIND_META: Record<PhotoKind, { label: string; short: string }> = {
-  loose: { label: 'Ausgepackt', short: 'Ausgepackt' },
-  boxed: { label: 'In Verpackung', short: 'Verpackung' },
-  unknown: { label: 'Nicht zugeordnet', short: 'Unklar' },
+export const PHOTO_KIND_META: Record<
+  PhotoKind,
+  { label: string; short: string; color: string }
+> = {
+  loose: { label: 'Ausgepackt', short: 'Ausgepackt', color: '#34D399' },
+  boxed: { label: 'In Verpackung', short: 'Verpackung', color: '#A78BFA' },
+  barcode: { label: 'Barcode-Aufnahme', short: 'Barcode', color: '#F59E0B' },
+  unknown: { label: 'Nicht zugeordnet', short: 'Unklar', color: '#5C7186' },
 };
+
+/**
+ * Arten, die für den visuellen Abgleich taugen. Eine Barcode-Nahaufnahme zeigt
+ * schwarze Striche auf Weiß – als Referenz würde sie mit *jeder* anderen
+ * Barcode-Aufnahme hoch korrelieren und die Erkennung unbrauchbar machen.
+ */
+export const MATCHABLE_KINDS: PhotoKind[] = ['loose', 'boxed', 'unknown'];
+
+export function isMatchable(kind: PhotoKind | null | undefined): boolean {
+  return kind == null || MATCHABLE_KINDS.includes(kind);
+}
 
 export interface Figure {
   id: number;

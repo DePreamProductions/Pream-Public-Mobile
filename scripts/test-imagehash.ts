@@ -145,6 +145,45 @@ console.log('\nrankCandidates');
 }
 
 
+
+console.log('\nBarcode-Aufnahmen werden vom Abgleich ausgenommen');
+{
+  // Eine Barcode-Nahaufnahme als Referenz wäre fatal: schwarze Striche auf
+  // Weiß ähneln jeder anderen Barcode-Aufnahme und würden Fehltreffer erzeugen.
+  const refs = [
+    { id: 1, figure_id: 10, dhash: icon.dhash, hist: JSON.stringify(icon.hist), kind: 'barcode' },
+    { id: 2, figure_id: 20, dhash: favicon.dhash, hist: JSON.stringify(favicon.hist), kind: 'loose' },
+  ];
+  const ranked = rankCandidates(icon, refs, 5, 0.0);
+  check('perfekt passende Barcode-Referenz wird ignoriert',
+    !ranked.some((r) => r.figureId === 10),
+    `Treffer: ${ranked.map((r) => r.figureId).join(', ') || 'keine'}`);
+  check('andere Arten bleiben im Rennen', ranked.some((r) => r.figureId === 20));
+
+  const kinds = ['loose', 'boxed', 'unknown'];
+  for (const kind of kinds) {
+    const only = rankCandidates(icon, [
+      { id: 3, figure_id: 30, dhash: icon.dhash, hist: JSON.stringify(icon.hist), kind },
+    ], 5, 0.0);
+    check(`Art "${kind}" wird berücksichtigt`, only.length === 1);
+  }
+
+  const noKind = rankCandidates(icon, [
+    { id: 4, figure_id: 40, dhash: icon.dhash, hist: JSON.stringify(icon.hist) },
+  ], 5, 0.0);
+  check('fehlende Art wird als abgleichbar behandelt', noKind.length === 1);
+
+  const nullKind = rankCandidates(icon, [
+    { id: 5, figure_id: 50, dhash: icon.dhash, hist: JSON.stringify(icon.hist), kind: null },
+  ], 5, 0.0);
+  check('kind = null wird als abgleichbar behandelt', nullKind.length === 1);
+
+  const allBarcode = rankCandidates(icon, [
+    { id: 6, figure_id: 60, dhash: icon.dhash, hist: JSON.stringify(icon.hist), kind: 'barcode' },
+  ], 5, 0.0);
+  check('nur Barcode-Referenzen -> keine Kandidaten', allBarcode.length === 0);
+}
+
 console.log('\nresizeRgba');
 {
   const src = new Uint8Array(4 * 4 * 4);

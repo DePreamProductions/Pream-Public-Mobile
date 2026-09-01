@@ -1,4 +1,5 @@
 import { getDb, nowIso } from './index';
+import { MATCHABLE_KINDS } from './types';
 import type {
   Condition,
   Figure,
@@ -272,9 +273,16 @@ export async function getPhotoCounts(figureId: number): Promise<PhotoCounts> {
   return counts;
 }
 
+/**
+ * Signaturen für den visuellen Abgleich. Barcode-Nahaufnahmen bleiben bewusst
+ * draußen – sie würden untereinander hoch korrelieren und Fehltreffer erzeugen.
+ */
 export async function listSignatures(): Promise<Signature[]> {
   const db = await getDb();
-  return db.getAllAsync<Signature>('SELECT * FROM signatures');
+  return db.getAllAsync<Signature>(
+    `SELECT * FROM signatures WHERE kind IN (${MATCHABLE_KINDS.map(() => '?').join(',')})`,
+    MATCHABLE_KINDS
+  );
 }
 
 export async function listSignaturesFor(figureId: number): Promise<Signature[]> {
@@ -285,9 +293,64 @@ export async function listSignaturesFor(figureId: number): Promise<Signature[]> 
   );
 }
 
+/**
+ * Löscht ein Referenzfoto. War es zugleich das Hauptbild, rückt automatisch
+ * ein anderes Foto derselben Figur nach – sonst zeigte die Liste eine
+ * verwaiste Datei.
+ */
 export async function deleteSignature(id: number): Promise<void> {
   const db = await getDb();
+  const signature = await db.getFirstAsync<{ figure_id: number; photo_uri: string | null }>(
+    'SELECT figure_id, photo_uri FROM signatures WHERE id = ?',
+    [id]
+  );
   await db.runAsync('DELETE FROM signatures WHERE id = ?', [id]);
+  if (!signature?.photo_uri) return;
+
+  const figure = await db.getFirstAsync<{ image_uri: string | null }>(
+    'SELECT image_uri FROM figures WHERE id = ?',
+    [signature.figure_id]
+  );
+  if (figure?.image_uri !== signature.photo_uri) return;
+
+  const replacement = await db.getFirstAsync<{ photo_uri: string }>(
+    `SELECT photo_uri FROM signatures
+     WHERE figure_id = ? AND photo_uri IS NOT NULL AND kind != 'barcode'
+     ORDER BY CASE kind WHEN 'loose' THEN 0 WHEN 'boxed' THEN 1 ELSE 2 END, created_at DESC
+     LIMIT 1`,
+    [signature.figure_id]
+  );
+  await db.runAsync('UPDATE figures SET image_uri = ?, updated_at = ? WHERE id = ?', [
+    replacement?.photo_uri ?? null,
+    nowIso(),
+    signature.figure_id,
+  ]);
+}
+
+/** Legt fest, welches Foto in Listen und auf der Detailseite groß erscheint. */
+export async function setPrimaryImage(
+  figureId: number,
+  photoUri: string | null
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE figures SET image_uri = ?, updated_at = ? WHERE id = ?', [
+    photoUri,
+    nowIso(),
+    figureId,
+  ]);
+}
+
+/** Trägt einen nachträglich erfassten Barcode ein. */
+export async function setFigureBarcode(
+  figureId: number,
+  barcode: string | null
+): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE figures SET barcode = ?, updated_at = ? WHERE id = ?', [
+    nullify(barcode),
+    nowIso(),
+    figureId,
+  ]);
 }
 
 export async function recordScan(

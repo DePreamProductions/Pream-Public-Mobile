@@ -1,11 +1,9 @@
-import { Image } from 'expo-image';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   KeyboardAvoidingView,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -14,28 +12,35 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ColorSwatches } from '../components/PhotoCheck';
+import { PhotoTray, type TrayPhoto } from '../components/PhotoTray';
 import { Button, Card, Chip, Field, SectionTitle } from '../components/ui';
 import {
   addSignature,
   clearStatus,
   createFigure,
+  deleteSignature,
   getFigure,
+  listSignaturesFor,
+  setSignatureKind,
   setStatus,
   updateFigure,
 } from '../db/repo';
 import {
   CONDITION_META,
+  PHOTO_KIND_META,
   STATUS_META,
   STATUS_ORDER,
   type Condition,
+  type PhotoKind,
   type Status,
 } from '../db/types';
+import { describeBarcode, readBarcodeFromImage } from '../lib/barcodeFromImage';
 import { serializeColors } from '../lib/colors';
 import { QUICK_PICKS, parseFigureText } from '../lib/figuremeta';
 import { formatDate, parseDateInput, parseMoneyInput } from '../lib/format';
 import { isOcrAvailable, readTextFromImage } from '../lib/ocr';
-import { askImageSource, pickImage } from '../lib/pickImage';
-import { persistPhoto } from '../lib/photos';
+import { deletePhoto, persistPhoto } from '../lib/photos';
+import { pickImage } from '../lib/pickImage';
 import { analyzePhoto } from '../lib/signature';
 import type { ScreenProps } from '../navigation';
 import { colors, radius, spacing } from '../theme';
@@ -46,8 +51,10 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
 
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [smartBusy, setSmartBusy] = useState(false);
   const [smartInfo, setSmartInfo] = useState<string[] | null>(null);
+  const [barcodeInfoText, setBarcodeInfoText] = useState<string | null>(null);
 
   const [name, setName] = useState('');
   const [character, setCharacter] = useState('');
@@ -60,9 +67,20 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
   const [msrp, setMsrp] = useState('');
   const [notes, setNotes] = useState('');
   const [colorsRaw, setColorsRaw] = useState<string | null>(null);
-  const [imageUri, setImageUri] = useState<string | null>(initialPhoto ?? null);
-  /** Nur ein neu gewähltes Bild muss persistiert und ausgewertet werden. */
-  const [imageIsNew, setImageIsNew] = useState(!!initialPhoto);
+
+  const [photos, setPhotos] = useState<TrayPhoto[]>(
+    initialPhoto ? [{ key: 'new:0', uri: initialPhoto, kind: 'loose' }] : []
+  );
+  const [primaryKey, setPrimaryKey] = useState<string | null>(
+    initialPhoto ? 'new:0' : null
+  );
+  /** Bestehende Fotos, die beim Speichern entfernt werden. */
+  const [removedSignatures, setRemovedSignatures] = useState<
+    { id: number; uri: string }[]
+  >([]);
+  /** Ursprüngliche Arten, um beim Speichern nur echte Änderungen zu schreiben. */
+  const originalKinds = useRef<Map<number, PhotoKind>>(new Map());
+  const nextKey = useRef(initialPhoto ? 1 : 0);
 
   const [status, setStatusValue] = useState<Status | null>(null);
   const [condition, setCondition] = useState<Condition | null>(null);
@@ -78,7 +96,10 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     if (id == null) return;
     let cancelled = false;
     (async () => {
-      const figure = await getFigure(id);
+      const [figure, signatures] = await Promise.all([
+        getFigure(id),
+        listSignaturesFor(id),
+      ]);
       if (cancelled || !figure) {
         setLoading(false);
         return;
@@ -94,8 +115,6 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       setMsrp(figure.msrp != null ? String(figure.msrp).replace('.', ',') : '');
       setNotes(figure.notes ?? '');
       setColorsRaw(figure.colors);
-      setImageUri(figure.image_uri);
-      setImageIsNew(false);
       setStatusValue(figure.status);
       setCondition(figure.condition);
       setPurchaseDate(figure.purchase_date ?? '');
@@ -103,6 +122,21 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         figure.purchase_price != null ? String(figure.purchase_price).replace('.', ',') : ''
       );
       setStorage(figure.storage ?? '');
+
+      const tray: TrayPhoto[] = signatures
+        .filter((signature) => !!signature.photo_uri)
+        .map((signature) => ({
+          key: `sig:${signature.id}`,
+          uri: signature.photo_uri as string,
+          kind: signature.kind,
+          signatureId: signature.id,
+        }));
+      setPhotos(tray);
+      originalKinds.current = new Map(
+        signatures.map((signature) => [signature.id, signature.kind])
+      );
+      const current = tray.find((photo) => photo.uri === figure.image_uri);
+      setPrimaryKey(current?.key ?? tray[0]?.key ?? null);
       setLoading(false);
     })();
     return () => {
@@ -110,19 +144,96 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     };
   }, [id]);
 
-  const choosePhoto = useCallback(() => {
-    askImageSource(async (source) => {
-      const uri = await pickImage(source);
+  /* -------------------------------------------------------------- Fotos */
+
+  const addPhoto = useCallback(
+    async (kind: PhotoKind) => {
+      const uri = await pickImage('camera');
       if (!uri) return;
-      setImageUri(uri);
-      setImageIsNew(true);
-    });
+      const key = `new:${nextKey.current++}`;
+      setPhotos((prev) => [...prev, { key, uri, kind }]);
+      setPrimaryKey((prev) => prev ?? (kind === 'barcode' ? null : key));
+    },
+    []
+  );
+
+  /** Barcode fotografieren: füllt die Zahlenreihe und behält das Bild als Beleg. */
+  const addBarcodePhoto = useCallback(async () => {
+    const uri = await pickImage('camera');
+    if (!uri) return;
+    setPhotoBusy(true);
+    setBarcodeInfoText(null);
+    try {
+      const result = await readBarcodeFromImage(uri);
+      const key = `new:${nextKey.current++}`;
+      setPhotos((prev) => [...prev, { key, uri, kind: 'barcode' }]);
+
+      if (result) {
+        setBarcode(result.value);
+        setBarcodeInfoText(`${result.value} erkannt — ${describeBarcode(result)}`);
+      } else {
+        setBarcodeInfoText(
+          'Auf dem Bild war kein Barcode lesbar. Das Foto ist trotzdem hinterlegt — ' +
+            'die Ziffern kannst du unten eintippen. Tipp: den Code formatfüllend und gerade aufnehmen.'
+        );
+      }
+    } finally {
+      setPhotoBusy(false);
+    }
   }, []);
 
-  /**
-   * Übernimmt erkannte Werte nur in leere Felder – eigene Eingaben werden
-   * nie überschrieben.
-   */
+  const onPressPhoto = useCallback(
+    (photo: TrayPhoto) => {
+      const meta = PHOTO_KIND_META[photo.kind];
+      const kindOptions: PhotoKind[] = (['loose', 'boxed', 'barcode'] as PhotoKind[]).filter(
+        (kind) => kind !== photo.kind
+      );
+
+      Alert.alert(
+        'Bild bearbeiten',
+        `Aktuell: ${meta.label}`,
+        [
+          ...(photo.kind === 'barcode' || photo.key === primaryKey
+            ? []
+            : [
+                {
+                  text: 'Als Hauptbild festlegen',
+                  onPress: () => setPrimaryKey(photo.key),
+                },
+              ]),
+          ...kindOptions.map((kind) => ({
+            text: `Als ${PHOTO_KIND_META[kind].label} markieren`,
+            onPress: () => {
+              setPhotos((prev) =>
+                prev.map((p) => (p.key === photo.key ? { ...p, kind } : p))
+              );
+              // Ein Barcode-Bild taugt nicht als Hauptbild.
+              if (kind === 'barcode' && primaryKey === photo.key) setPrimaryKey(null);
+            },
+          })),
+          {
+            text: 'Entfernen',
+            style: 'destructive' as const,
+            onPress: () => {
+              setPhotos((prev) => prev.filter((p) => p.key !== photo.key));
+              if (photo.signatureId) {
+                setRemovedSignatures((prev) => [
+                  ...prev,
+                  { id: photo.signatureId as number, uri: photo.uri },
+                ]);
+              }
+              setPrimaryKey((prev) => (prev === photo.key ? null : prev));
+            },
+          },
+          { text: 'Abbrechen', style: 'cancel' as const },
+        ]
+      );
+    },
+    [primaryKey]
+  );
+
+  /* --------------------------------------------------- Automatisch füllen */
+
   const applyMeta = useCallback(
     (text: string, sourceLabel: string) => {
       const meta = parseFigureText(text);
@@ -159,7 +270,6 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     [character, line, manufacturer, name, scale, series]
   );
 
-  /** OCR auf einem Foto der Verpackung. */
   const smartFillFromPhoto = useCallback(async () => {
     if (!isOcrAvailable()) {
       Alert.alert(
@@ -182,14 +292,13 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         return;
       }
       applyMeta(text, 'dem Kartonfoto');
-      if (!imageUri) {
-        setImageUri(uri);
-        setImageIsNew(true);
-      }
+      const key = `new:${nextKey.current++}`;
+      setPhotos((prev) => [...prev, { key, uri, kind: 'boxed' }]);
+      setPrimaryKey((prev) => prev ?? key);
     } finally {
       setSmartBusy(false);
     }
-  }, [applyMeta, imageUri]);
+  }, [applyMeta]);
 
   const smartFillFromName = useCallback(() => {
     if (!name.trim()) {
@@ -198,6 +307,8 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     }
     applyMeta(name, 'dem Namen');
   }, [applyMeta, name]);
+
+  /* -------------------------------------------------------------- Sichern */
 
   const save = useCallback(async () => {
     if (!name.trim()) {
@@ -218,19 +329,39 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
 
     setSaving(true);
     try {
-      let storedImage = imageUri;
-      let analysis: Awaited<ReturnType<typeof analyzePhoto>> | null = null;
-      let nextColors = colorsRaw;
+      // Neue Fotos dauerhaft ablegen und auswerten.
+      const prepared: {
+        key: string;
+        uri: string;
+        kind: PhotoKind;
+        analysis: Awaited<ReturnType<typeof analyzePhoto>> | null;
+      }[] = [];
 
-      if (imageUri && imageIsNew) {
-        storedImage = await persistPhoto(imageUri);
+      for (const photo of photos) {
+        if (photo.signatureId) continue;
+        const stored = await persistPhoto(photo.uri);
+        let analysis: Awaited<ReturnType<typeof analyzePhoto>> | null = null;
         try {
-          analysis = await analyzePhoto(storedImage);
-          nextColors = serializeColors(analysis.colors) ?? colorsRaw;
+          analysis = await analyzePhoto(stored);
         } catch (e) {
           console.warn('[edit] Bildauswertung fehlgeschlagen:', e);
         }
+        prepared.push({ key: photo.key, uri: stored, kind: photo.kind, analysis });
       }
+
+      // Hauptbild auflösen – entweder ein bestehendes oder ein frisch abgelegtes.
+      const primaryPhoto = photos.find((p) => p.key === primaryKey);
+      const primaryUri = primaryPhoto
+        ? (prepared.find((p) => p.key === primaryPhoto.key)?.uri ?? primaryPhoto.uri)
+        : (prepared.find((p) => p.kind !== 'barcode')?.uri ?? null);
+
+      // Farben aus einer ausgepackten Aufnahme ziehen.
+      const colorSource =
+        prepared.find((p) => p.kind === 'loose' && p.analysis) ??
+        prepared.find((p) => p.kind !== 'barcode' && p.analysis);
+      const nextColors = colorSource?.analysis
+        ? (serializeColors(colorSource.analysis.colors) ?? colorsRaw)
+        : colorsRaw;
 
       const payload = {
         name,
@@ -241,7 +372,7 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         release_date: parsedRelease,
         msrp: parseMoneyInput(msrp),
         notes,
-        image_uri: storedImage,
+        image_uri: primaryUri,
         character,
         line,
         colors: nextColors,
@@ -267,20 +398,31 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         await clearStatus(figureId);
       }
 
-      // Das Titelbild taugt zugleich als Referenz für die visuelle Erkennung.
-      // Als "ausgepackt" gilt es nur, wenn die Figur nicht als OVP erfasst ist.
-      if (storedImage && analysis) {
+      for (const photo of prepared) {
+        if (!photo.analysis) continue;
         await addSignature(
           figureId,
-          analysis.signature.dhash,
-          analysis.signature.hist,
-          storedImage,
-          condition === 'mib' ? 'boxed' : 'loose'
+          photo.analysis.signature.dhash,
+          photo.analysis.signature.hist,
+          photo.uri,
+          photo.kind
         );
       }
 
+      // Geänderte Arten bestehender Fotos schreiben.
+      for (const photo of photos) {
+        if (!photo.signatureId) continue;
+        if (originalKinds.current.get(photo.signatureId) !== photo.kind) {
+          await setSignatureKind(photo.signatureId, photo.kind);
+        }
+      }
+
+      for (const removed of removedSignatures) {
+        await deleteSignature(removed.id);
+        deletePhoto(removed.uri);
+      }
+
       if (isEdit) {
-        // Die Detailseite liegt bereits im Stack und lädt beim Fokus neu.
         navigation.goBack();
       } else {
         navigation.replace('FigureDetail', { id: figureId });
@@ -297,9 +439,9 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       setSaving(false);
     }
   }, [
-    barcode, character, colorsRaw, condition, id, imageIsNew, imageUri, isEdit, line,
-    manufacturer, msrp, name, navigation, notes, purchaseDate, purchasePrice,
-    releaseDate, scale, series, status, storage,
+    barcode, character, colorsRaw, condition, id, isEdit, line, manufacturer, msrp,
+    name, navigation, notes, photos, primaryKey, purchaseDate, purchasePrice,
+    releaseDate, removedSignatures, scale, series, status, storage,
   ]);
 
   if (loading) {
@@ -311,6 +453,7 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
   }
 
   const releasePreview = releaseDate.trim() ? parseDateInput(releaseDate) : null;
+  const looseCount = photos.filter((p) => p.kind === 'loose').length;
 
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
@@ -319,22 +462,55 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Bild wählen"
-            onPress={choosePhoto}
-            style={styles.imagePicker}
-          >
-            {imageUri ? (
-              <Image source={{ uri: imageUri }} style={styles.image} contentFit="cover" />
-            ) : (
-              <View style={[styles.image, styles.imageEmpty]}>
-                <Text style={styles.imageEmptyIcon}>📷</Text>
-                <Text style={styles.imageEmptyText}>Bild hinzufügen</Text>
+          <Card>
+            <SectionTitle>Referenzbilder ({photos.length})</SectionTitle>
+            <Text style={styles.body}>
+              Nimm ruhig mehrere Aufnahmen aus verschiedenen Winkeln auf – das ist
+              der wirksamste Hebel für die spätere Wiedererkennung. Ein Bild
+              antippen, um Art zu ändern, es zum Hauptbild zu machen oder es zu
+              entfernen.
+            </Text>
+
+            <View style={styles.trayWrap}>
+              <PhotoTray photos={photos} primaryKey={primaryKey} onPressPhoto={onPressPhoto} />
+            </View>
+
+            <View style={styles.photoButtons}>
+              <Button
+                label="Ausgepacktes Foto"
+                icon="📷"
+                variant={looseCount === 0 ? 'primary' : 'secondary'}
+                onPress={() => addPhoto('loose')}
+                disabled={photoBusy || saving}
+              />
+              <Button
+                label="Foto der Verpackung"
+                icon="📦"
+                variant="secondary"
+                onPress={() => addPhoto('boxed')}
+                disabled={photoBusy || saving}
+              />
+              <Button
+                label={photoBusy ? 'Barcode wird gelesen …' : 'Barcode fotografieren'}
+                icon="🔢"
+                variant="secondary"
+                onPress={addBarcodePhoto}
+                loading={photoBusy}
+              />
+            </View>
+
+            {barcodeInfoText ? (
+              <View style={styles.infoBox}>
+                <Text style={styles.infoBoxText}>{barcodeInfoText}</Text>
               </View>
-            )}
-            {imageUri ? <Text style={styles.imageChange}>Tippen zum Ändern</Text> : null}
-          </Pressable>
+            ) : null}
+
+            <Text style={styles.hint}>
+              Das Hauptbild erscheint in der Sammlungsliste. Barcode-Aufnahmen
+              bleiben vom Bildabgleich ausgenommen – sonst würden sie sich
+              untereinander ähneln und Fehltreffer erzeugen.
+            </Text>
+          </Card>
 
           <Card>
             <SectionTitle>Automatisch ausfüllen</SectionTitle>
@@ -359,11 +535,11 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               />
             </View>
             {smartInfo ? (
-              <View style={styles.smartInfo}>
+              <View style={styles.infoBox}>
                 {smartInfo.map((row, index) => (
                   <Text
                     key={index}
-                    style={[styles.smartInfoText, index === 0 ? styles.smartInfoHead : null]}
+                    style={[styles.infoBoxText, index === 0 ? styles.infoBoxHead : null]}
                   >
                     {index === 0 ? row : `• ${row}`}
                   </Text>
@@ -433,7 +609,7 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               label="Barcode (EAN/JAN)"
               value={barcode}
               onChangeText={setBarcode}
-              placeholder="Wird beim Scannen automatisch gefüllt"
+              placeholder="Scannen, fotografieren oder eintippen"
               keyboardType="number-pad"
               hint="Mit hinterlegtem Barcode erkennt der Scan die Verpackung sofort."
             />
@@ -572,32 +748,22 @@ const styles = StyleSheet.create({
   centered: { flex: 1, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
   content: { padding: spacing(4), gap: spacing(4), paddingBottom: spacing(12) },
 
-  imagePicker: { alignItems: 'center', gap: spacing(2) },
-  image: { width: '100%', height: 200, borderRadius: radius.lg, backgroundColor: colors.surfaceAlt },
-  imageEmpty: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: colors.border,
-    gap: spacing(2),
-  },
-  imageEmptyIcon: { fontSize: 32 },
-  imageEmptyText: { fontSize: 14, color: colors.textDim, fontWeight: '600' },
-  imageChange: { fontSize: 12, color: colors.textFaint },
-
   body: { fontSize: 13, color: colors.textDim, lineHeight: 19 },
-  hint: { fontSize: 12, color: colors.textFaint, marginTop: spacing(2) },
+  hint: { fontSize: 12, color: colors.textFaint, marginTop: spacing(3), lineHeight: 17 },
+
+  trayWrap: { marginTop: spacing(3.5) },
+  photoButtons: { gap: spacing(2.5), marginTop: spacing(3.5) },
+
   smartButtons: { gap: spacing(2.5), marginTop: spacing(3.5) },
-  smartInfo: {
+  infoBox: {
     marginTop: spacing(3.5),
     backgroundColor: colors.surfaceAlt,
     borderRadius: radius.md,
     padding: spacing(3),
     gap: spacing(1),
   },
-  smartInfoText: { fontSize: 13, color: colors.textDim, lineHeight: 19 },
-  smartInfoHead: { color: colors.text, fontWeight: '700' },
+  infoBoxText: { fontSize: 13, color: colors.textDim, lineHeight: 19 },
+  infoBoxHead: { color: colors.text, fontWeight: '700' },
 
   quickPickRow: {
     flexDirection: 'row',

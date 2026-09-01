@@ -23,7 +23,9 @@ import {
   deleteSignature,
   getFigure,
   listSignaturesFor,
+  setFigureBarcode,
   setFigureColors,
+  setPrimaryImage,
   setSignatureKind,
   setStatus,
 } from '../db/repo';
@@ -40,6 +42,7 @@ import {
   type Status,
 } from '../db/types';
 import { formatDate, formatMoney, formatRelativeDays } from '../lib/format';
+import { describeBarcode, readBarcodeFromImage } from '../lib/barcodeFromImage';
 import { serializeColors } from '../lib/colors';
 import { pickImage } from '../lib/pickImage';
 import { deletePhoto, persistPhoto } from '../lib/photos';
@@ -127,13 +130,76 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
     [figure, load]
   );
 
-  /** Lange gedrückt: Art ändern oder Foto löschen. */
+  /**
+   * Barcode nachträglich erfassen. Gedacht für Figuren, die man zuerst nur
+   * ausgepackt fotografiert hat – der Karton taucht oft erst später wieder auf.
+   */
+  const captureBarcode = useCallback(async () => {
+    if (!figure) return;
+    const uri = await pickImage('camera');
+    if (!uri) return;
+    setAddingPhoto(true);
+    try {
+      const result = await readBarcodeFromImage(uri);
+      const stored = await persistPhoto(uri);
+
+      // Das Foto bleibt als Beleg erhalten, zählt aber nicht fürs Matching.
+      try {
+        const analysis = await analyzePhoto(stored);
+        await addSignature(
+          figure.id,
+          analysis.signature.dhash,
+          analysis.signature.hist,
+          stored,
+          'barcode'
+        );
+      } catch (e) {
+        console.warn('[detail] Barcode-Foto konnte nicht ausgewertet werden:', e);
+      }
+
+      if (result) {
+        await setFigureBarcode(figure.id, result.value);
+        Alert.alert(
+          'Barcode hinterlegt',
+          `${result.value}\n${describeBarcode(result)}\n\nAb jetzt wird diese Figur beim Scannen der Verpackung sofort erkannt.`
+        );
+      } else {
+        Alert.alert(
+          'Kein Barcode lesbar',
+          'Das Foto ist hinterlegt, die Ziffern waren aber nicht zu entziffern. ' +
+            'Nimm den Code formatfüllend und gerade auf, oder tipp ihn über „Bearbeiten" ein.'
+        );
+      }
+      load();
+    } catch (error) {
+      Alert.alert(
+        'Fehlgeschlagen',
+        error instanceof Error ? error.message : 'Das Bild konnte nicht verarbeitet werden.'
+      );
+    } finally {
+      setAddingPhoto(false);
+    }
+  }, [figure, load]);
+
+  /** Lange gedrückt: Hauptbild setzen, Art ändern oder Foto löschen. */
   const editReferencePhoto = useCallback(
     (signature: Signature) => {
+      const figureId = id;
       Alert.alert(
         'Referenzfoto',
         `Aktuell: ${PHOTO_KIND_META[signature.kind].label}`,
         [
+          ...(signature.photo_uri && signature.kind !== 'barcode'
+            ? [
+                {
+                  text: 'Als Hauptbild festlegen',
+                  onPress: async () => {
+                    await setPrimaryImage(figureId, signature.photo_uri);
+                    load();
+                  },
+                },
+              ]
+            : []),
           {
             text: 'Als ausgepackt markieren',
             onPress: async () => {
@@ -161,7 +227,7 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
         ]
       );
     },
-    [load]
+    [id, load]
   );
 
   const remove = useCallback(() => {
@@ -367,7 +433,12 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
                   accessibilityRole="button"
                   accessibilityLabel={`Referenzfoto, ${PHOTO_KIND_META[signature.kind].label}`}
                   onLongPress={() => editReferencePhoto(signature)}
-                  style={styles.refItem}
+                  style={[
+                    styles.refItem,
+                    signature.photo_uri && signature.photo_uri === figure.image_uri
+                      ? styles.refItemPrimary
+                      : null,
+                  ]}
                 >
                   {signature.photo_uri ? (
                     <Image
@@ -383,8 +454,22 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
                   <View style={styles.refBadge}>
                     <PhotoKindBadge kind={signature.kind} />
                   </View>
+                  {signature.photo_uri && signature.photo_uri === figure.image_uri ? (
+                    <View style={styles.refPrimaryBadge}>
+                      <Text style={styles.refPrimaryBadgeText}>★</Text>
+                    </View>
+                  ) : null}
                 </Pressable>
               ))}
+            </View>
+          ) : null}
+          {!figure.barcode ? (
+            <View style={styles.looseWarning}>
+              <Text style={styles.looseWarningText}>
+                🔢 Kein Barcode hinterlegt. Fotografiere ihn nach, sobald der
+                Karton greifbar ist – danach wird die Verpackung beim Scannen
+                sofort erkannt.
+              </Text>
             </View>
           ) : null}
           {looseCount === 0 ? (
@@ -410,10 +495,19 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
               disabled={addingPhoto}
               onPress={() => addReferencePhoto('boxed')}
             />
+            <Button
+              label={figure.barcode ? 'Barcode neu erfassen' : 'Barcode nachtragen'}
+              icon="🔢"
+              variant="secondary"
+              disabled={addingPhoto}
+              onPress={captureBarcode}
+            />
           </View>
           {signatures.length > 0 ? (
             <Text style={styles.refDeleteHint}>
-              Ein Bild lange gedrückt halten, um Art zu ändern oder es zu löschen.
+              Ein Bild lange gedrückt halten, um es zum Hauptbild zu machen, die
+              Art zu ändern oder es zu löschen. Das Hauptbild (★) erscheint in
+              der Sammlungsliste.
             </Text>
           ) : null}
         </Card>
@@ -508,6 +602,23 @@ const styles = StyleSheet.create({
   refHashText: { fontSize: 10, color: colors.textFaint, fontWeight: '700' },
   refDeleteHint: { fontSize: 11, color: colors.textFaint, marginTop: spacing(2.5), textAlign: 'center' },
   refBadge: { position: 'absolute', left: 2, bottom: 2 },
+  refItemPrimary: {
+    borderWidth: 2,
+    borderColor: colors.accent,
+    borderRadius: radius.sm,
+  },
+  refPrimaryBadge: {
+    position: 'absolute',
+    top: 2,
+    right: 2,
+    backgroundColor: colors.accent,
+    borderRadius: 8,
+    width: 16,
+    height: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  refPrimaryBadgeText: { fontSize: 10, color: '#04121F', fontWeight: '800' },
   refButtons: { gap: spacing(2.5), marginTop: spacing(3) },
   looseWarning: {
     marginTop: spacing(3),

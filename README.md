@@ -97,14 +97,42 @@ Trefferquote wächst also mit der Benutzung.
 
 ### Verpackt ist nicht ausgepackt
 
-Referenzfotos tragen eine Art: **ausgepackt** oder **Verpackung**. Der
-Unterschied ist der praktische Kern der App: Ein Barcode und ein Kartonfoto
-helfen kein bisschen, wenn die Figur später ohne Verpackung im Regal steht.
+Referenzfotos tragen eine Art: **ausgepackt**, **Verpackung** oder
+**Barcode-Aufnahme**. Der Unterschied ist der praktische Kern der App: Ein
+Barcode und ein Kartonfoto helfen kein bisschen, wenn die Figur später ohne
+Verpackung im Regal steht.
 
 Deshalb prüft **jeder Barcode-Treffer zusätzlich**, ob ausgepackte Aufnahmen
 vorliegen, und fordert dazu auf, wenn keine da sind. Umgekehrt bietet ein
 *unbekannter* Barcode direkt den Bildabgleich an – vielleicht besitzt du die
 Figur längst, nur ohne Karton.
+
+Barcode-Aufnahmen sind vom Abgleich **ausgenommen**: schwarze Striche auf Weiß
+korrelieren mit jeder anderen Barcode-Aufnahme und würden die Erkennung
+unbrauchbar machen. Der Ausschluss greift zweifach – in der SQL-Abfrage und
+nochmals in `rankCandidates`, letzteres durch Tests abgesichert.
+
+### Mehrere Referenzbilder je Figur
+
+Beim Anlegen einer Figur lassen sich beliebig viele Aufnahmen sammeln, bevor
+gespeichert wird. Das ist der wirksamste Hebel für die Wiedererkennung – eine
+einzelne Frontalaufnahme trägt nicht weit, drei bis fünf Winkel dagegen schon.
+
+Ein Bild antippen öffnet die Optionen: **Als Hauptbild festlegen**, Art ändern
+oder entfernen. Das Hauptbild (★) ist das, was in der Sammlungsliste erscheint;
+wird es gelöscht, rückt automatisch ein anderes Foto nach.
+
+### Barcode als Foto
+
+Statt den Live-Scanner ruhig halten zu müssen, lässt sich der Code auch
+einfach abfotografieren – `scanFromURLAsync` liest ihn aus der Datei und füllt
+die Zahlenreihe selbst aus. Bei mehreren gefundenen Codes (Karton plus
+Preisetikett) gewinnt der mit gültiger Prüfziffer.
+
+Das geht auch **nachträglich**: Figuren, die man zuerst nur ausgepackt
+fotografiert hat, bekommen den Barcode später über die Detailseite verpasst,
+sobald der Karton wieder auftaucht. Danach wird die Verpackung beim Scannen
+sofort erkannt.
 
 ## Daten automatisch übernehmen
 
@@ -174,7 +202,7 @@ Gerätewechsel also weiter.
 npm install
 npm start          # Metro-Bundler
 npm run typecheck  # tsc --noEmit
-npm test           # 105 Tests: Signaturen, Farben, Parser, Barcode-Prüfziffern
+npm test           # 121 Tests: Signaturen, Farben, Parser, Barcode-Prüfziffern
 ```
 
 ### Projektstruktur
@@ -191,6 +219,7 @@ src/
     colors.ts               Dominante Farben + Benennung (rein – testbar)
     figuremeta.ts           Produktlinien-/Charakter-Parser, EAN-Prüfung (rein – testbar)
     ocr.ts                  Texterkennung auf dem Karton (ML Kit, mit Fallback)
+    barcodeFromImage.ts     Barcode aus einem Foto lesen (scanFromURLAsync)
     signature.ts            Pixel aus Fotos lesen (ImageManipulator + UPNG)
     backup.ts               Export/Import
     photos.ts               Fotos dauerhaft ablegen

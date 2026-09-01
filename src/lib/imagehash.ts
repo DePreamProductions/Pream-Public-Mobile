@@ -188,13 +188,23 @@ export interface Candidate {
  */
 export function rankCandidates(
   probe: ImageSignature,
-  refs: { id: number; figure_id: number; dhash: string; hist: string }[],
+  refs: {
+    id: number;
+    figure_id: number;
+    dhash: string;
+    hist: string;
+    /** Optional; Referenzen der Art 'barcode' werden übersprungen. */
+    kind?: string | null;
+  }[],
   limit = 5,
   minScore = 0.55
 ): Candidate[] {
   const best = new Map<number, Candidate>();
 
   for (const ref of refs) {
+    // Barcode-Nahaufnahmen sind schwarze Striche auf Weiß – als Referenz
+    // würden sie mit jeder anderen Barcode-Aufnahme hoch korrelieren.
+    if (ref.kind === 'barcode') continue;
     let hist: number[];
     try {
       hist = JSON.parse(ref.hist) as number[];

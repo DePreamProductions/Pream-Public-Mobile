@@ -18,6 +18,12 @@ import {
   isValidGs1Checksum,
   parseFigureText,
 } from '../src/lib/figuremeta.ts';
+import {
+  MATCHABLE_KINDS,
+  PHOTO_KIND_META,
+  isMatchable,
+  type PhotoKind,
+} from '../src/db/types.ts';
 
 let passed = 0;
 let failed = 0;
@@ -190,6 +196,26 @@ console.log('\nparseFigureText – weitere Felder');
   check('leerer Text -> nichts erkannt', empty.matched.length === 0 && !empty.line);
   check('matched beschreibt die Treffer', parseFigureText('Nendoroid Hatsune Miku').matched.length >= 3,
     parseFigureText('Nendoroid Hatsune Miku').matched.join(' | '));
+}
+
+
+console.log('\nFoto-Arten');
+{
+  const allKinds = Object.keys(PHOTO_KIND_META) as PhotoKind[];
+  check('jede Art hat Label, Kurzform und Farbe',
+    allKinds.every((k) => PHOTO_KIND_META[k].label && PHOTO_KIND_META[k].short && /^#[0-9A-Fa-f]{6}$/.test(PHOTO_KIND_META[k].color)),
+    allKinds.join(', '));
+  check('MATCHABLE_KINDS enthält nur bekannte Arten',
+    MATCHABLE_KINDS.every((k) => allKinds.includes(k)));
+  check('Barcode-Aufnahmen sind nicht abgleichbar', !MATCHABLE_KINDS.includes('barcode'));
+  check('isMatchable("barcode") ist false', !isMatchable('barcode'));
+  check('isMatchable("loose") ist true', isMatchable('loose'));
+  check('isMatchable(null) ist true (Altbestand ohne Art)', isMatchable(null));
+  check('isMatchable(undefined) ist true', isMatchable(undefined));
+  // Sicherung dagegen, dass eine neue Art stillschweigend abgleichbar wird.
+  check('jede Art ist bewusst ein- oder ausgeschlossen',
+    allKinds.every((k) => MATCHABLE_KINDS.includes(k) || k === 'barcode'),
+    `nicht abgleichbar: ${allKinds.filter((k) => !MATCHABLE_KINDS.includes(k)).join(', ')}`);
 }
 
 console.log('\nBarcode');
