@@ -48,8 +48,8 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
-      - name: Tests der Bilderkennung
-        run: node --experimental-strip-types scripts/test-imagehash.ts
+      - name: Tests (Bilderkennung, Farben, Metadaten)
+        run: npm test
 
       - name: Natives Android-Projekt erzeugen
         run: npx expo prebuild --platform android --no-install

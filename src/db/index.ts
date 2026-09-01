@@ -73,6 +73,17 @@ const MIGRATIONS: string[] = [
     value TEXT NOT NULL
   );
   `,
+  // v2 – Unterscheidung ausgepackt/verpackt, Charakter, Produktlinie, Farben
+  `
+  ALTER TABLE signatures ADD COLUMN kind TEXT NOT NULL DEFAULT 'unknown';
+  ALTER TABLE figures    ADD COLUMN character TEXT;
+  ALTER TABLE figures    ADD COLUMN line TEXT;
+  ALTER TABLE figures    ADD COLUMN colors TEXT;
+
+  CREATE INDEX IF NOT EXISTS idx_signatures_kind      ON signatures(kind);
+  CREATE INDEX IF NOT EXISTS idx_figures_character    ON figures(character);
+  CREATE INDEX IF NOT EXISTS idx_figures_line         ON figures(line);
+  `,
 ];
 
 export async function getDb(): Promise<SQLite.SQLiteDatabase> {

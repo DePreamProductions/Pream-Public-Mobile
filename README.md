@@ -74,12 +74,13 @@ npm run android
 Bewusst zweistufig, weil „Figur am Foto erkennen" das mit Abstand härteste Stück
 ist – 50 Varianten derselben Figur sehen für ein Modell fast gleich aus.
 
-**1. Barcode (der verlässliche Weg).** Der EAN/UPC auf der Verpackung ist
-eindeutig. Wird offline über die Kamera gelesen und trifft immer, wenn der Code
-einmal hinterlegt ist. Für originalverpackte Figuren ist das der Hauptweg.
+**1. Barcode – identifiziert die Verpackung.** Der EAN/JAN ist eindeutig, wird
+offline gelesen und trifft immer, sobald der Code einmal hinterlegt ist. Die App
+prüft die Prüfziffer und zeigt das Herkunftsland an (japanische JAN-Codes sind
+bei Import-Figuren die Regel).
 
-**2. Foto (für lose Figuren).** Aus jeder Aufnahme werden zwei Signaturen
-berechnet und mit deinen Referenzfotos verglichen:
+**2. Foto – erkennt die ausgepackte Figur.** Aus jeder Aufnahme werden zwei
+Signaturen berechnet und mit deinen Referenzfotos verglichen:
 
 | Signatur | Was sie misst | Stark gegen | Schwach bei |
 |---|---|---|---|
@@ -90,14 +91,50 @@ Kombiniert (45 % / 55 %) gleichen sie ihre Schwächen gegenseitig aus. Der
 Vergleich läuft als Brute-Force über alle gespeicherten Signaturen – bei ein paar
 tausend Einträgen sind das Millisekunden, deshalb braucht es keine Vektor-Datenbank.
 
-Wichtig: Die App **behauptet nie** eine Figur, sie schlägt bis zu fünf Kandidaten
-mit Prozentwert vor. Bestätigst du einen, wird dein Foto zur neuen Referenz –
-die Trefferquote wächst also mit der Benutzung.
+Die App **behauptet nie** eine Figur, sie schlägt bis zu fünf Kandidaten mit
+Prozentwert vor. Bestätigst du einen, wird dein Foto zur neuen Referenz – die
+Trefferquote wächst also mit der Benutzung.
 
-Der bewusst gewählte Weg *gegen* einen Klassifikator mit festen Klassen: dort
-müsste bei jeder neuen Figur das Modell neu trainiert werden. Hier reicht ein Foto.
+### Verpackt ist nicht ausgepackt
 
----
+Referenzfotos tragen eine Art: **ausgepackt** oder **Verpackung**. Der
+Unterschied ist der praktische Kern der App: Ein Barcode und ein Kartonfoto
+helfen kein bisschen, wenn die Figur später ohne Verpackung im Regal steht.
+
+Deshalb prüft **jeder Barcode-Treffer zusätzlich**, ob ausgepackte Aufnahmen
+vorliegen, und fordert dazu auf, wenn keine da sind. Umgekehrt bietet ein
+*unbekannter* Barcode direkt den Bildabgleich an – vielleicht besitzt du die
+Figur längst, nur ohne Karton.
+
+## Daten automatisch übernehmen
+
+Es gibt **keine freie öffentliche API für Anime-Figuren** (MyFigureCollection,
+Good Smile Company und die Shops bieten keine an, und generische Barcode-APIs
+kennen japanische Figuren praktisch nicht). Die App leitet die Daten deshalb
+selbst ab – offline, ohne Schlüssel, ohne Konto:
+
+1. **OCR des Kartons** (Google ML Kit, auf dem Gerät) liest die Aufschrift.
+2. **Produktlinien-Parser** schließt daraus auf Hersteller und Größe. Die
+   Benennung bei Vocaloid-Figuren ist stark standardisiert:
+
+   | Erkannte Linie | Abgeleiteter Hersteller |
+   |---|---|
+   | Nendoroid, Nendoroid Doll, POP UP PARADE | Good Smile Company |
+   | figma | Max Factory |
+   | Luminasta, Wonderland, Super Premium Figure | SEGA |
+   | Noodle Stopper, Trio-Try-iT, BiCute Bunnies | FuRyu |
+   | Ichiban Kuji | BANDAI SPIRITS |
+
+   Dazu Charaktere (Hatsune Miku, Kagamine Rin/Len, Megurine Luka, MEIKO,
+   KAITO, Kasane Teto – auch in japanischer Schreibweise), Reihen (Snow Miku,
+   Racing Miku, Magical Mirai, Project SEKAI …) und Maßstab (`1/7`, `18 cm`).
+3. **Farben** werden aus dem Foto ermittelt (6×6×6-Quantisierung, ähnliche Töne
+   verschmolzen, heller Hintergrund ignoriert) und deutsch benannt – Mikus
+   `#39C5BB` landet als „Türkis" und ist damit auch durchsuchbar.
+
+Gefüllte Felder werden dabei **nie** überschrieben; alles bleibt ein Vorschlag,
+den man im Formular bestätigt. Ohne OCR-fähigen Build funktioniert „Aus dem
+Namen ableiten" genauso.
 
 ## Datenmodell
 
@@ -137,7 +174,7 @@ Gerätewechsel also weiter.
 npm install
 npm start          # Metro-Bundler
 npm run typecheck  # tsc --noEmit
-npm test           # Tests der Signatur-Logik gegen echte PNG-Dateien
+npm test           # 105 Tests: Signaturen, Farben, Parser, Barcode-Prüfziffern
 ```
 
 ### Projektstruktur
@@ -151,6 +188,9 @@ src/
     types.ts                Domänenmodell, Status-Definitionen
   lib/
     imagehash.ts            dHash, Histogramm, Ranking  (rein, ohne RN – testbar)
+    colors.ts               Dominante Farben + Benennung (rein – testbar)
+    figuremeta.ts           Produktlinien-/Charakter-Parser, EAN-Prüfung (rein – testbar)
+    ocr.ts                  Texterkennung auf dem Karton (ML Kit, mit Fallback)
     signature.ts            Pixel aus Fotos lesen (ImageManipulator + UPNG)
     backup.ts               Export/Import
     photos.ts               Fotos dauerhaft ablegen
@@ -159,7 +199,8 @@ src/
   screens/                  Scan, Ergebnis, Sammlung, Detail, Bearbeiten,
                             Statistik, Einstellungen
   components/               UI-Bausteine
-scripts/test-imagehash.ts   Testsuite der Erkennungslogik
+scripts/test-imagehash.ts   Tests der Signatur-Logik
+scripts/test-metadata.ts    Tests für Farben, Parser und Barcode-Prüfziffern
 ```
 
 Die Erkennungslogik in `src/lib/imagehash.ts` importiert bewusst **nichts** aus
@@ -170,9 +211,9 @@ PNG-Dateien prüfbar – inklusive Robustheit gegen Belichtungs- und Rauschände
 
 ## Nächste sinnvolle Schritte
 
-- **Online-Katalog**: Barcode-Lookup gegen eine Produkt-API, damit unbekannte
-  Codes nicht von Hand erfasst werden müssen.
-- **OCR** auf der Verpackung (ML Kit Text Recognition) als drittes Signal.
+- **Geteilter Katalog**: eine JSON-Datei mit Barcode → Metadaten, die mehrere
+  Sammler gemeinsam pflegen. Der Import ist bereits additiv, es fehlt nur das
+  Abholen von einer URL.
 - **Echte Embeddings** statt dHash: ein quantisiertes MobileNet/CLIP über
   ONNX Runtime oder ExecuTorch. Das Schema (`signatures.hist`) nimmt längere
   Vektoren ohne Migration auf.

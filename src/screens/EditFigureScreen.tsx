@@ -13,6 +13,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { ColorSwatches } from '../components/PhotoCheck';
 import { Button, Card, Chip, Field, SectionTitle } from '../components/ui';
 import {
   addSignature,
@@ -29,10 +30,13 @@ import {
   type Condition,
   type Status,
 } from '../db/types';
+import { serializeColors } from '../lib/colors';
+import { QUICK_PICKS, parseFigureText } from '../lib/figuremeta';
 import { formatDate, parseDateInput, parseMoneyInput } from '../lib/format';
+import { isOcrAvailable, readTextFromImage } from '../lib/ocr';
 import { askImageSource, pickImage } from '../lib/pickImage';
 import { persistPhoto } from '../lib/photos';
-import { trySignatureFromUri } from '../lib/signature';
+import { analyzePhoto } from '../lib/signature';
 import type { ScreenProps } from '../navigation';
 import { colors, radius, spacing } from '../theme';
 
@@ -42,8 +46,12 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
 
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
+  const [smartBusy, setSmartBusy] = useState(false);
+  const [smartInfo, setSmartInfo] = useState<string[] | null>(null);
 
   const [name, setName] = useState('');
+  const [character, setCharacter] = useState('');
+  const [line, setLine] = useState('');
   const [series, setSeries] = useState('');
   const [manufacturer, setManufacturer] = useState('');
   const [scale, setScale] = useState('');
@@ -51,6 +59,7 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
   const [releaseDate, setReleaseDate] = useState('');
   const [msrp, setMsrp] = useState('');
   const [notes, setNotes] = useState('');
+  const [colorsRaw, setColorsRaw] = useState<string | null>(null);
   const [imageUri, setImageUri] = useState<string | null>(initialPhoto ?? null);
   /** Nur ein neu gewähltes Bild muss persistiert und ausgewertet werden. */
   const [imageIsNew, setImageIsNew] = useState(!!initialPhoto);
@@ -75,6 +84,8 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         return;
       }
       setName(figure.name);
+      setCharacter(figure.character ?? '');
+      setLine(figure.line ?? '');
       setSeries(figure.series ?? '');
       setManufacturer(figure.manufacturer ?? '');
       setScale(figure.scale ?? '');
@@ -82,6 +93,7 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       setReleaseDate(figure.release_date ?? '');
       setMsrp(figure.msrp != null ? String(figure.msrp).replace('.', ',') : '');
       setNotes(figure.notes ?? '');
+      setColorsRaw(figure.colors);
       setImageUri(figure.image_uri);
       setImageIsNew(false);
       setStatusValue(figure.status);
@@ -107,6 +119,86 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     });
   }, []);
 
+  /**
+   * Übernimmt erkannte Werte nur in leere Felder – eigene Eingaben werden
+   * nie überschrieben.
+   */
+  const applyMeta = useCallback(
+    (text: string, sourceLabel: string) => {
+      const meta = parseFigureText(text);
+      const applied: string[] = [];
+
+      const fill = (
+        value: string | undefined,
+        current: string,
+        setter: (v: string) => void,
+        label: string
+      ) => {
+        if (value && !current.trim()) {
+          setter(value);
+          applied.push(`${label}: ${value}`);
+        }
+      };
+
+      fill(meta.line, line, setLine, 'Produktlinie');
+      fill(meta.manufacturer, manufacturer, setManufacturer, 'Hersteller');
+      fill(meta.character, character, setCharacter, 'Charakter');
+      fill(meta.series, series, setSeries, 'Reihe');
+      fill(meta.scale, scale, setScale, 'Maßstab');
+      fill(meta.name, name, setName, 'Name');
+
+      setSmartInfo(
+        applied.length
+          ? [`Aus ${sourceLabel} übernommen:`, ...applied]
+          : [
+              `Aus ${sourceLabel} ließ sich nichts Neues ableiten.`,
+              'Entweder sind die Felder schon gefüllt, oder der Text war nicht eindeutig.',
+            ]
+      );
+    },
+    [character, line, manufacturer, name, scale, series]
+  );
+
+  /** OCR auf einem Foto der Verpackung. */
+  const smartFillFromPhoto = useCallback(async () => {
+    if (!isOcrAvailable()) {
+      Alert.alert(
+        'Texterkennung nicht verfügbar',
+        'Dieser Build enthält keine Texterkennung. Tipp den Namen ein und nutze „Aus dem Namen ableiten".'
+      );
+      return;
+    }
+    const uri = await pickImage('camera');
+    if (!uri) return;
+    setSmartBusy(true);
+    setSmartInfo(null);
+    try {
+      const text = await readTextFromImage(uri);
+      if (!text) {
+        setSmartInfo([
+          'Auf dem Bild war kein lesbarer Text.',
+          'Halte die Vorderseite des Kartons formatfüllend und gut beleuchtet ins Bild.',
+        ]);
+        return;
+      }
+      applyMeta(text, 'dem Kartonfoto');
+      if (!imageUri) {
+        setImageUri(uri);
+        setImageIsNew(true);
+      }
+    } finally {
+      setSmartBusy(false);
+    }
+  }, [applyMeta, imageUri]);
+
+  const smartFillFromName = useCallback(() => {
+    if (!name.trim()) {
+      Alert.alert('Kein Text', 'Tipp zuerst den Namen ein, dann leite ich daraus ab.');
+      return;
+    }
+    applyMeta(name, 'dem Namen');
+  }, [applyMeta, name]);
+
   const save = useCallback(async () => {
     if (!name.trim()) {
       Alert.alert('Name fehlt', 'Ohne Namen lässt sich die Figur später nicht wiederfinden.');
@@ -127,8 +219,17 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     setSaving(true);
     try {
       let storedImage = imageUri;
+      let analysis: Awaited<ReturnType<typeof analyzePhoto>> | null = null;
+      let nextColors = colorsRaw;
+
       if (imageUri && imageIsNew) {
         storedImage = await persistPhoto(imageUri);
+        try {
+          analysis = await analyzePhoto(storedImage);
+          nextColors = serializeColors(analysis.colors) ?? colorsRaw;
+        } catch (e) {
+          console.warn('[edit] Bildauswertung fehlgeschlagen:', e);
+        }
       }
 
       const payload = {
@@ -141,6 +242,9 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
         msrp: parseMoneyInput(msrp),
         notes,
         image_uri: storedImage,
+        character,
+        line,
+        colors: nextColors,
       };
 
       let figureId: number;
@@ -164,11 +268,15 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       }
 
       // Das Titelbild taugt zugleich als Referenz für die visuelle Erkennung.
-      if (storedImage && imageIsNew) {
-        const signature = await trySignatureFromUri(storedImage);
-        if (signature) {
-          await addSignature(figureId, signature.dhash, signature.hist, storedImage);
-        }
+      // Als "ausgepackt" gilt es nur, wenn die Figur nicht als OVP erfasst ist.
+      if (storedImage && analysis) {
+        await addSignature(
+          figureId,
+          analysis.signature.dhash,
+          analysis.signature.hist,
+          storedImage,
+          condition === 'mib' ? 'boxed' : 'loose'
+        );
       }
 
       if (isEdit) {
@@ -189,8 +297,9 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       setSaving(false);
     }
   }, [
-    condition, id, imageIsNew, imageUri, isEdit, manufacturer, msrp, name, navigation,
-    notes, purchaseDate, purchasePrice, releaseDate, scale, series, status, storage,
+    barcode, character, colorsRaw, condition, id, imageIsNew, imageUri, isEdit, line,
+    manufacturer, msrp, name, navigation, notes, purchaseDate, purchasePrice,
+    releaseDate, scale, series, status, storage,
   ]);
 
   if (loading) {
@@ -228,42 +337,105 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
           </Pressable>
 
           <Card>
+            <SectionTitle>Automatisch ausfüllen</SectionTitle>
+            <Text style={styles.body}>
+              Fotografiere die Vorderseite des Kartons – die Schrift wird auf dem
+              Gerät gelesen und Produktlinie, Hersteller, Charakter und Maßstab
+              werden daraus abgeleitet. Bereits gefüllte Felder bleiben unangetastet.
+            </Text>
+            <View style={styles.smartButtons}>
+              <Button
+                label={smartBusy ? 'Karton wird gelesen …' : 'Karton fotografieren'}
+                icon="🔎"
+                onPress={smartFillFromPhoto}
+                loading={smartBusy}
+              />
+              <Button
+                label="Aus dem Namen ableiten"
+                icon="✨"
+                variant="secondary"
+                onPress={smartFillFromName}
+                disabled={smartBusy}
+              />
+            </View>
+            {smartInfo ? (
+              <View style={styles.smartInfo}>
+                {smartInfo.map((row, index) => (
+                  <Text
+                    key={index}
+                    style={[styles.smartInfoText, index === 0 ? styles.smartInfoHead : null]}
+                  >
+                    {index === 0 ? row : `• ${row}`}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+          </Card>
+
+          <Card>
             <SectionTitle>Figur</SectionTitle>
             <Field
               label="Name *"
               value={name}
               onChangeText={setName}
-              placeholder="z. B. Commander Fox"
+              placeholder="z. B. Nendoroid Hatsune Miku"
               autoCapitalize="words"
             />
+
             <Field
-              label="Serie"
+              label="Charakter"
+              value={character}
+              onChangeText={setCharacter}
+              placeholder="z. B. Hatsune Miku"
+              autoCapitalize="words"
+            />
+            <QuickPicks options={QUICK_PICKS.characters} value={character} onPick={setCharacter} />
+
+            <Field
+              label="Produktlinie"
+              value={line}
+              onChangeText={setLine}
+              placeholder="z. B. Nendoroid"
+              autoCapitalize="words"
+            />
+            <QuickPicks options={QUICK_PICKS.lines} value={line} onPick={setLine} />
+
+            <Field
+              label="Reihe"
               value={series}
               onChangeText={setSeries}
-              placeholder="z. B. The Black Series"
+              placeholder="z. B. Snow Miku"
               autoCapitalize="words"
             />
+            <QuickPicks options={QUICK_PICKS.series} value={series} onPick={setSeries} />
+
             <Field
               label="Hersteller"
               value={manufacturer}
               onChangeText={setManufacturer}
-              placeholder="z. B. Hasbro"
+              placeholder="z. B. Good Smile Company"
               autoCapitalize="words"
             />
+            <QuickPicks
+              options={QUICK_PICKS.manufacturers}
+              value={manufacturer}
+              onPick={setManufacturer}
+            />
+
             <Field
               label="Maßstab / Größe"
               value={scale}
               onChangeText={setScale}
-              placeholder="z. B. 1:12 oder 15 cm"
+              placeholder="z. B. 1/7 oder 18 cm"
               autoCapitalize="none"
             />
             <Field
-              label="Barcode (EAN/UPC)"
+              label="Barcode (EAN/JAN)"
               value={barcode}
               onChangeText={setBarcode}
               placeholder="Wird beim Scannen automatisch gefüllt"
               keyboardType="number-pad"
-              hint="Mit hinterlegtem Barcode erkennt der Scan die Figur sofort."
+              hint="Mit hinterlegtem Barcode erkennt der Scan die Verpackung sofort."
             />
             <Field
               label="Erscheinungsdatum"
@@ -291,6 +463,16 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               placeholder="Variante, Exklusivität, Fundort …"
               multiline
             />
+
+            {colorsRaw ? (
+              <View style={styles.colorBlock}>
+                <SectionTitle>Erkannte Farben</SectionTitle>
+                <ColorSwatches raw={colorsRaw} />
+                <Text style={styles.hint}>
+                  Automatisch aus dem Bild ermittelt und über die Suche auffindbar.
+                </Text>
+              </View>
+            ) : null}
           </Card>
 
           <Card>
@@ -360,6 +542,30 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
   );
 }
 
+/** Vorschlags-Chips unter einem Feld – ein Tipp setzt den Wert. */
+function QuickPicks({
+  options,
+  value,
+  onPick,
+}: {
+  options: string[];
+  value: string;
+  onPick: (v: string) => void;
+}) {
+  return (
+    <View style={styles.quickPickRow}>
+      {options.map((option) => (
+        <Chip
+          key={option}
+          label={option}
+          active={value.trim().toLowerCase() === option.toLowerCase()}
+          onPress={() => onPick(value.trim() === option ? '' : option)}
+        />
+      ))}
+    </View>
+  );
+}
+
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   flex: { flex: 1 },
@@ -380,6 +586,28 @@ const styles = StyleSheet.create({
   imageEmptyText: { fontSize: 14, color: colors.textDim, fontWeight: '600' },
   imageChange: { fontSize: 12, color: colors.textFaint },
 
+  body: { fontSize: 13, color: colors.textDim, lineHeight: 19 },
+  hint: { fontSize: 12, color: colors.textFaint, marginTop: spacing(2) },
+  smartButtons: { gap: spacing(2.5), marginTop: spacing(3.5) },
+  smartInfo: {
+    marginTop: spacing(3.5),
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    padding: spacing(3),
+    gap: spacing(1),
+  },
+  smartInfoText: { fontSize: 13, color: colors.textDim, lineHeight: 19 },
+  smartInfoHead: { color: colors.text, fontWeight: '700' },
+
+  quickPickRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing(1.5),
+    marginTop: -spacing(2),
+    marginBottom: spacing(4),
+  },
+
+  colorBlock: { marginTop: spacing(2) },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing(2) },
   subSection: { marginTop: spacing(5) },
   spacer: { height: spacing(5) },

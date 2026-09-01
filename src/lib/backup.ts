@@ -6,7 +6,7 @@ import { getDb, nowIso } from '../db';
 import type { Figure, Item, Signature } from '../db/types';
 
 export const BACKUP_FORMAT = 'figurescan-backup';
-export const BACKUP_VERSION = 1;
+export const BACKUP_VERSION = 2;
 
 export interface BackupPayload {
   format: string;
@@ -141,6 +141,9 @@ export async function applyBackup(payload: BackupPayload): Promise<ImportResult>
              release_date = COALESCE(?, release_date),
              msrp = COALESCE(?, msrp),
              notes = COALESCE(?, notes),
+             character = COALESCE(?, character),
+             line = COALESCE(?, line),
+             colors = COALESCE(?, colors),
              updated_at = ?
            WHERE id = ?`,
           [
@@ -151,6 +154,9 @@ export async function applyBackup(payload: BackupPayload): Promise<ImportResult>
             figure.release_date ?? null,
             figure.msrp ?? null,
             figure.notes ?? null,
+            figure.character ?? null,
+            figure.line ?? null,
+            figure.colors ?? null,
             ts,
             existing.id,
           ]
@@ -159,8 +165,9 @@ export async function applyBackup(payload: BackupPayload): Promise<ImportResult>
       } else {
         const inserted = await db.runAsync(
           `INSERT INTO figures
-             (name, series, manufacturer, scale, barcode, release_date, msrp, notes, image_uri, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+             (name, series, manufacturer, scale, barcode, release_date, msrp, notes, image_uri,
+              character, line, colors, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
           [
             figure.name,
             figure.series ?? null,
@@ -171,6 +178,9 @@ export async function applyBackup(payload: BackupPayload): Promise<ImportResult>
             figure.msrp ?? null,
             figure.notes ?? null,
             null, // Fotos sind nicht Teil der Sicherung
+            figure.character ?? null,
+            figure.line ?? null,
+            figure.colors ?? null,
             figure.created_at ?? ts,
             ts,
           ]
@@ -221,9 +231,16 @@ export async function applyBackup(payload: BackupPayload): Promise<ImportResult>
       );
       if (duplicate) continue;
       await db.runAsync(
-        `INSERT INTO signatures (figure_id, dhash, hist, photo_uri, created_at)
-         VALUES (?,?,?,?,?)`,
-        [figureId, signature.dhash, signature.hist, null, signature.created_at ?? nowIso()]
+        `INSERT INTO signatures (figure_id, dhash, hist, photo_uri, kind, created_at)
+         VALUES (?,?,?,?,?,?)`,
+        [
+          figureId,
+          signature.dhash,
+          signature.hist,
+          null,
+          signature.kind ?? 'unknown',
+          signature.created_at ?? nowIso(),
+        ]
       );
       result.signaturesAdded++;
     }

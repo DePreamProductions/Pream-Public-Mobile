@@ -12,26 +12,36 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { StatusBadge } from '../components/FigureCard';
+import { ColorSwatches, PhotoCheckCard } from '../components/PhotoCheck';
 import { Button, Card, SectionTitle } from '../components/ui';
 import {
   addSignature,
   findByBarcode,
   getFigure,
+  getPhotoCounts,
   listSignatures,
+  listSignaturesFor,
   recordScan,
+  setFigureColors,
   setStatus,
+  type PhotoCounts,
 } from '../db/repo';
 import {
   STATUS_META,
   daysUntil,
   isUpcoming,
   type FigureWithItem,
+  type PhotoKind,
+  type Signature,
   type Status,
 } from '../db/types';
+import { serializeColors } from '../lib/colors';
+import { barcodeInfo } from '../lib/figuremeta';
 import { confidenceLabel, rankCandidates, type ImageSignature } from '../lib/imagehash';
 import { formatDate, formatRelativeDays } from '../lib/format';
 import { persistPhoto } from '../lib/photos';
-import { trySignatureFromUri } from '../lib/signature';
+import { pickImage } from '../lib/pickImage';
+import { analyzePhoto, trySignatureFromUri } from '../lib/signature';
 import type { ScreenProps } from '../navigation';
 import { colors, radius, spacing } from '../theme';
 
@@ -40,6 +50,8 @@ interface Match {
   score: number;
 }
 
+const EMPTY_COUNTS: PhotoCounts = { loose: 0, boxed: 0, unknown: 0, total: 0 };
+
 export default function ScanResultScreen({ route, navigation }: ScreenProps<'ScanResult'>) {
   const input = route.params;
   const [loading, setLoading] = useState(true);
@@ -47,6 +59,19 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
   const [direct, setDirect] = useState<FigureWithItem | null>(null);
   const [matches, setMatches] = useState<Match[]>([]);
   const [probe, setProbe] = useState<ImageSignature | null>(null);
+  const [counts, setCounts] = useState<PhotoCounts>(EMPTY_COUNTS);
+  const [photos, setPhotos] = useState<Signature[]>([]);
+  const [addingPhoto, setAddingPhoto] = useState(false);
+
+  /** Fotolage einer Figur nachladen – nach jedem Scan und nach jedem neuen Bild. */
+  const loadPhotoState = useCallback(async (figureId: number) => {
+    const [photoCounts, signatures] = await Promise.all([
+      getPhotoCounts(figureId),
+      listSignaturesFor(figureId),
+    ]);
+    setCounts(photoCounts);
+    setPhotos(signatures);
+  }, []);
 
   const run = useCallback(async () => {
     setLoading(true);
@@ -57,6 +82,11 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
         setDirect(figure);
         setMatches([]);
         await recordScan('barcode', input.value, figure?.id ?? null);
+        // Auch bei einem eindeutigen Barcode-Treffer wird geprüft, ob
+        // ausgepackte Referenzfotos vorliegen – der Code identifiziert nur
+        // die Verpackung.
+        if (figure) await loadPhotoState(figure.id);
+        else setCounts(EMPTY_COUNTS);
         Haptics.notificationAsync(
           figure
             ? Haptics.NotificationFeedbackType.Success
@@ -89,38 +119,80 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
     } finally {
       setLoading(false);
     }
-  }, [input]);
+  }, [input, loadPhotoState]);
 
   useEffect(() => {
     run();
   }, [run]);
 
-  const applyStatus = useCallback(
-    async (figureId: number, status: Status) => {
-      await setStatus(figureId, status);
-      const refreshed = await getFigure(figureId);
-      if (refreshed) {
-        setDirect((prev) => (prev?.id === figureId ? refreshed : prev));
-        setMatches((prev) =>
-          prev.map((m) => (m.figure.id === figureId ? { ...m, figure: refreshed } : m))
+  const applyStatus = useCallback(async (figureId: number, status: Status) => {
+    await setStatus(figureId, status);
+    const refreshed = await getFigure(figureId);
+    if (refreshed) {
+      setDirect((prev) => (prev?.id === figureId ? refreshed : prev));
+      setMatches((prev) =>
+        prev.map((m) => (m.figure.id === figureId ? { ...m, figure: refreshed } : m))
+      );
+    }
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+  }, []);
+
+  /** Nimmt ein Referenzfoto auf und hängt es an die erkannte Figur. */
+  const addPhoto = useCallback(
+    async (figure: FigureWithItem, kind: PhotoKind) => {
+      const uri = await pickImage('camera');
+      if (!uri) return;
+      setAddingPhoto(true);
+      try {
+        const analysis = await analyzePhoto(uri);
+        const stored = await persistPhoto(uri);
+        await addSignature(
+          figure.id,
+          analysis.signature.dhash,
+          analysis.signature.hist,
+          stored,
+          kind
         );
+        // Farben nur aus ausgepackten Aufnahmen ableiten – ein Kartonfoto
+        // zeigt vor allem die Verpackung, nicht die Figur.
+        if (kind === 'loose' && !figure.colors) {
+          const serialized = serializeColors(analysis.colors);
+          if (serialized) {
+            await setFigureColors(figure.id, serialized);
+            const refreshed = await getFigure(figure.id);
+            if (refreshed) setDirect(refreshed);
+          }
+        }
+        await loadPhotoState(figure.id);
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      } catch (e) {
+        setError(
+          e instanceof Error ? e.message : 'Das Foto konnte nicht verarbeitet werden.'
+        );
+      } finally {
+        setAddingPhoto(false);
       }
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     },
-    []
+    [loadPhotoState]
   );
 
-  /** Bestätigt der Nutzer einen Treffer, wird das Foto zur Referenz – so wird
-   *  die Erkennung mit jeder Benutzung besser. */
+  /** Bei unbekanntem Barcode: direkt visuell weitersuchen. */
+  const compareByPhoto = useCallback(async () => {
+    const uri = await pickImage('camera');
+    if (!uri) return;
+    navigation.replace('ScanResult', { mode: 'photo', uri });
+  }, [navigation]);
+
   const confirmMatch = useCallback(
     async (figureId: number) => {
       if (input.mode !== 'photo' || !probe) {
-        navigation.replace('FigureDetail', { id: figureId });
+        navigation.navigate('FigureDetail', { id: figureId });
         return;
       }
       try {
         const stored = await persistPhoto(input.uri);
-        await addSignature(figureId, probe.dhash, probe.hist, stored);
+        // Ein Foto, das der visuellen Suche diente, zeigt die Figur selbst.
+        await addSignature(figureId, probe.dhash, probe.hist, stored, 'loose');
       } catch (e) {
         console.warn('[scan] Referenzfoto konnte nicht gespeichert werden:', e);
       }
@@ -147,6 +219,8 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
     );
   }
 
+  const code = input.mode === 'barcode' ? barcodeInfo(input.value) : null;
+
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
       <ScrollView contentContainerStyle={styles.content}>
@@ -156,6 +230,14 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
           <View style={styles.barcodeChip}>
             <Text style={styles.barcodeChipLabel}>Gescannter Code</Text>
             <Text style={styles.barcodeChipValue}>{input.value}</Text>
+            {code ? (
+              <Text style={styles.barcodeChipMeta}>
+                {code.format}
+                {code.checksumValid ? ' · Prüfziffer stimmt' : ' · Prüfziffer passt nicht'}
+                {code.country ? ` · ${code.country}` : ''}
+                {code.likelyJapanese ? ' 🇯🇵' : ''}
+              </Text>
+            ) : null}
           </View>
         )}
 
@@ -166,7 +248,20 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
         ) : null}
 
         {direct ? (
-          <VerdictCard figure={direct} onStatus={applyStatus} onOpen={() => confirmMatch(direct.id)} />
+          <>
+            <VerdictCard
+              figure={direct}
+              onStatus={applyStatus}
+              onOpen={() => navigation.navigate('FigureDetail', { id: direct.id })}
+            />
+            <PhotoCheckCard
+              counts={counts}
+              photos={photos}
+              busy={addingPhoto}
+              onAddLoose={() => addPhoto(direct, 'loose')}
+              onAddBoxed={() => addPhoto(direct, 'boxed')}
+            />
+          </>
         ) : null}
 
         {matches.length > 0 ? (
@@ -182,8 +277,8 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
               />
             ))}
             <Text style={styles.matchHint}>
-              Tippe den richtigen Treffer an – das Foto wird dann als Referenz
-              gespeichert und die Erkennung wird beim nächsten Mal besser.
+              Tippe den richtigen Treffer an – das Foto wird dann als ausgepackte
+              Referenz gespeichert und die Erkennung wird beim nächsten Mal besser.
             </Text>
           </View>
         ) : null}
@@ -194,9 +289,17 @@ export default function ScanResultScreen({ route, navigation }: ScreenProps<'Sca
             <Text style={styles.unknownTitle}>Noch nicht in deiner Datenbank</Text>
             <Text style={styles.unknownBody}>
               {input.mode === 'barcode'
-                ? 'Zu diesem Barcode gibt es noch keinen Eintrag. Leg die Figur an – der Code wird direkt übernommen und beim nächsten Scan sofort erkannt.'
-                : 'Kein ausreichend ähnliches Referenzfoto gefunden. Leg die Figur an oder such sie in deiner Sammlung und ergänze dort ein Referenzfoto.'}
+                ? 'Zu diesem Barcode gibt es keinen Eintrag. Vielleicht besitzt du die Figur aber schon ausgepackt – dann findet sie der Bildabgleich.'
+                : 'Kein ausreichend ähnliches Referenzfoto gefunden. Leg die Figur an oder ergänze bei einem vorhandenen Eintrag ein ausgepacktes Foto.'}
             </Text>
+            {input.mode === 'barcode' ? (
+              <Button
+                label="Figur fotografieren und vergleichen"
+                icon="📷"
+                onPress={compareByPhoto}
+                style={{ marginTop: spacing(4), alignSelf: 'stretch' }}
+              />
+            ) : null}
           </Card>
         ) : null}
 
@@ -251,6 +354,10 @@ function VerdictCard({
               ? '🚫'
               : '📤';
 
+  const subtitle = [figure.line, figure.series, figure.manufacturer]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <Card style={[styles.verdict, { borderColor: accent }]}>
       <View style={[styles.verdictHeader, { backgroundColor: `${accent}1A` }]}>
@@ -260,11 +367,10 @@ function VerdictCard({
 
       <Pressable accessibilityRole="button" onPress={onOpen} style={styles.verdictBody}>
         <Text style={styles.verdictName}>{figure.name}</Text>
-        {[figure.series, figure.manufacturer].filter(Boolean).length > 0 ? (
-          <Text style={styles.verdictSub}>
-            {[figure.series, figure.manufacturer].filter(Boolean).join(' · ')}
-          </Text>
+        {figure.character ? (
+          <Text style={styles.verdictCharacter}>{figure.character}</Text>
         ) : null}
+        {subtitle ? <Text style={styles.verdictSub}>{subtitle}</Text> : null}
 
         <View style={styles.verdictMeta}>
           <StatusBadge status={figure.status} />
@@ -272,6 +378,8 @@ function VerdictCard({
             <Text style={styles.verdictQuantity}>{figure.quantity}× vorhanden</Text>
           ) : null}
         </View>
+
+        <ColorSwatches raw={figure.colors} />
 
         {upcoming && figure.release_date ? (
           <View style={styles.releaseBanner}>
@@ -391,6 +499,7 @@ const styles = StyleSheet.create({
     marginTop: spacing(1),
     letterSpacing: 1,
   },
+  barcodeChipMeta: { fontSize: 12, color: colors.textDim, marginTop: spacing(1.5) },
 
   errorCard: { borderColor: colors.danger },
   errorText: { color: colors.danger, fontSize: 14, lineHeight: 20 },
@@ -407,6 +516,7 @@ const styles = StyleSheet.create({
   verdictHeadline: { fontSize: 19, fontWeight: '800', flex: 1 },
   verdictBody: { paddingHorizontal: spacing(4), paddingTop: spacing(4), gap: spacing(1.5) },
   verdictName: { fontSize: 20, fontWeight: '800', color: colors.text, lineHeight: 26 },
+  verdictCharacter: { fontSize: 14, color: colors.accent, fontWeight: '700' },
   verdictSub: { fontSize: 14, color: colors.textDim },
   verdictMeta: { flexDirection: 'row', alignItems: 'center', gap: spacing(3), marginTop: spacing(2) },
   verdictQuantity: { fontSize: 13, fontWeight: '600', color: colors.textDim },
@@ -445,12 +555,7 @@ const styles = StyleSheet.create({
     marginTop: spacing(0.5),
   },
   scoreFill: { height: 4, borderRadius: 2, backgroundColor: colors.accent },
-  matchHint: {
-    fontSize: 12,
-    color: colors.textFaint,
-    lineHeight: 18,
-    marginTop: spacing(1),
-  },
+  matchHint: { fontSize: 12, color: colors.textFaint, lineHeight: 18, marginTop: spacing(1) },
 
   unknownCard: { alignItems: 'center' },
   unknownEmoji: { fontSize: 40, marginBottom: spacing(2) },

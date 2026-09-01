@@ -14,6 +14,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { StatusBadge } from '../components/FigureCard';
+import { ColorSwatches, PhotoKindBadge } from '../components/PhotoCheck';
 import { Button, Card, Row, SectionTitle } from '../components/ui';
 import {
   addSignature,
@@ -22,22 +23,27 @@ import {
   deleteSignature,
   getFigure,
   listSignaturesFor,
+  setFigureColors,
+  setSignatureKind,
   setStatus,
 } from '../db/repo';
 import {
   CONDITION_META,
+  PHOTO_KIND_META,
   STATUS_META,
   STATUS_ORDER,
   daysUntil,
   isUpcoming,
   type FigureWithItem,
+  type PhotoKind,
   type Signature,
   type Status,
 } from '../db/types';
 import { formatDate, formatMoney, formatRelativeDays } from '../lib/format';
-import { askImageSource, pickImage } from '../lib/pickImage';
+import { serializeColors } from '../lib/colors';
+import { pickImage } from '../lib/pickImage';
 import { deletePhoto, persistPhoto } from '../lib/photos';
-import { signatureFromUri } from '../lib/signature';
+import { analyzePhoto } from '../lib/signature';
 import type { ScreenProps } from '../navigation';
 import { colors, radius, spacing } from '../theme';
 
@@ -86,15 +92,28 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
     [figure, load]
   );
 
-  const addReferencePhoto = useCallback(() => {
-    askImageSource(async (source) => {
-      const uri = await pickImage(source);
-      if (!uri || !figure) return;
+  const addReferencePhoto = useCallback(
+    async (kind: PhotoKind) => {
+      if (!figure) return;
+      const uri = await pickImage('camera');
+      if (!uri) return;
       setAddingPhoto(true);
       try {
-        const signature = await signatureFromUri(uri);
+        const analysis = await analyzePhoto(uri);
         const stored = await persistPhoto(uri);
-        await addSignature(figure.id, signature.dhash, signature.hist, stored);
+        await addSignature(
+          figure.id,
+          analysis.signature.dhash,
+          analysis.signature.hist,
+          stored,
+          kind
+        );
+        // Farben stammen nur aus ausgepackten Aufnahmen – ein Kartonfoto zeigt
+        // die Verpackung, nicht die Figur.
+        if (kind === 'loose' && !figure.colors) {
+          const serialized = serializeColors(analysis.colors);
+          if (serialized) await setFigureColors(figure.id, serialized);
+        }
         load();
       } catch (error) {
         Alert.alert(
@@ -104,23 +123,43 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
       } finally {
         setAddingPhoto(false);
       }
-    });
-  }, [figure, load]);
+    },
+    [figure, load]
+  );
 
-  const removeReferencePhoto = useCallback(
+  /** Lange gedrückt: Art ändern oder Foto löschen. */
+  const editReferencePhoto = useCallback(
     (signature: Signature) => {
-      Alert.alert('Referenzfoto entfernen?', 'Die Erkennung verliert dieses Vergleichsbild.', [
-        { text: 'Abbrechen', style: 'cancel' },
-        {
-          text: 'Entfernen',
-          style: 'destructive',
-          onPress: async () => {
-            await deleteSignature(signature.id);
-            deletePhoto(signature.photo_uri);
-            load();
+      Alert.alert(
+        'Referenzfoto',
+        `Aktuell: ${PHOTO_KIND_META[signature.kind].label}`,
+        [
+          {
+            text: 'Als ausgepackt markieren',
+            onPress: async () => {
+              await setSignatureKind(signature.id, 'loose');
+              load();
+            },
           },
-        },
-      ]);
+          {
+            text: 'Als Verpackung markieren',
+            onPress: async () => {
+              await setSignatureKind(signature.id, 'boxed');
+              load();
+            },
+          },
+          {
+            text: 'Löschen',
+            style: 'destructive',
+            onPress: async () => {
+              await deleteSignature(signature.id);
+              deletePhoto(signature.photo_uri);
+              load();
+            },
+          },
+          { text: 'Abbrechen', style: 'cancel' },
+        ]
+      );
     },
     [load]
   );
@@ -165,6 +204,7 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
 
   const upcoming = isUpcoming(figure.release_date);
   const meta = figure.status ? STATUS_META[figure.status] : null;
+  const looseCount = signatures.filter((s) => s.kind === 'loose').length;
 
   return (
     <SafeAreaView style={styles.root} edges={['bottom']}>
@@ -181,11 +221,17 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
 
         <View style={styles.titleBlock}>
           <Text style={styles.name}>{figure.name}</Text>
-          {[figure.series, figure.manufacturer, figure.scale].filter(Boolean).length > 0 ? (
+          {figure.character ? (
+            <Text style={styles.character}>{figure.character}</Text>
+          ) : null}
+          {[figure.line, figure.series, figure.manufacturer, figure.scale].filter(Boolean).length > 0 ? (
             <Text style={styles.subtitle}>
-              {[figure.series, figure.manufacturer, figure.scale].filter(Boolean).join(' · ')}
+              {[figure.line, figure.series, figure.manufacturer, figure.scale]
+                .filter(Boolean)
+                .join(' · ')}
             </Text>
           ) : null}
+          <ColorSwatches raw={figure.colors} />
           <View style={styles.badgeRow}>
             <StatusBadge status={figure.status} />
             {meta ? <Text style={styles.verdictText}>{meta.verdict}</Text> : null}
@@ -305,10 +351,13 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
         ) : null}
 
         <Card>
-          <SectionTitle>Referenzfotos ({signatures.length})</SectionTitle>
+          <SectionTitle>
+            Referenzfotos ({looseCount} ausgepackt, {signatures.length - looseCount} sonstige)
+          </SectionTitle>
           <Text style={styles.refHint}>
             Je mehr Aufnahmen aus verschiedenen Winkeln hier liegen, desto
-            zuverlässiger erkennt der Foto-Scan diese Figur wieder.
+            zuverlässiger erkennt der Foto-Scan diese Figur wieder. Ausgepackte
+            Aufnahmen zählen dabei am meisten.
           </Text>
           {signatures.length > 0 ? (
             <View style={styles.refGrid}>
@@ -316,8 +365,8 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
                 <Pressable
                   key={signature.id}
                   accessibilityRole="button"
-                  accessibilityLabel="Referenzfoto entfernen"
-                  onLongPress={() => removeReferencePhoto(signature)}
+                  accessibilityLabel={`Referenzfoto, ${PHOTO_KIND_META[signature.kind].label}`}
+                  onLongPress={() => editReferencePhoto(signature)}
                   style={styles.refItem}
                 >
                   {signature.photo_uri ? (
@@ -331,20 +380,41 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
                       <Text style={styles.refHashText}>{signature.dhash.slice(0, 6)}</Text>
                     </View>
                   )}
+                  <View style={styles.refBadge}>
+                    <PhotoKindBadge kind={signature.kind} />
+                  </View>
                 </Pressable>
               ))}
             </View>
           ) : null}
-          <Button
-            label={addingPhoto ? 'Wird ausgewertet …' : 'Referenzfoto hinzufügen'}
-            icon="📸"
-            variant="secondary"
-            loading={addingPhoto}
-            onPress={addReferencePhoto}
-            style={{ marginTop: spacing(3) }}
-          />
+          {looseCount === 0 ? (
+            <View style={styles.looseWarning}>
+              <Text style={styles.looseWarningText}>
+                ⚠️ Noch kein ausgepacktes Foto. Ohne eines lässt sich diese Figur
+                außerhalb der Verpackung nicht per Kamera wiedererkennen.
+              </Text>
+            </View>
+          ) : null}
+          <View style={styles.refButtons}>
+            <Button
+              label={addingPhoto ? 'Wird ausgewertet …' : 'Ausgepacktes Foto'}
+              icon="📷"
+              variant={looseCount === 0 ? 'primary' : 'secondary'}
+              loading={addingPhoto}
+              onPress={() => addReferencePhoto('loose')}
+            />
+            <Button
+              label="Foto der Verpackung"
+              icon="📦"
+              variant="secondary"
+              disabled={addingPhoto}
+              onPress={() => addReferencePhoto('boxed')}
+            />
+          </View>
           {signatures.length > 0 ? (
-            <Text style={styles.refDeleteHint}>Zum Entfernen ein Bild lange gedrückt halten.</Text>
+            <Text style={styles.refDeleteHint}>
+              Ein Bild lange gedrückt halten, um Art zu ändern oder es zu löschen.
+            </Text>
           ) : null}
         </Card>
 
@@ -437,6 +507,18 @@ const styles = StyleSheet.create({
   refImageEmpty: { alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.border },
   refHashText: { fontSize: 10, color: colors.textFaint, fontWeight: '700' },
   refDeleteHint: { fontSize: 11, color: colors.textFaint, marginTop: spacing(2.5), textAlign: 'center' },
+  refBadge: { position: 'absolute', left: 2, bottom: 2 },
+  refButtons: { gap: spacing(2.5), marginTop: spacing(3) },
+  looseWarning: {
+    marginTop: spacing(3),
+    backgroundColor: '#FBBF2414',
+    borderWidth: 1,
+    borderColor: '#FBBF2455',
+    borderRadius: radius.md,
+    padding: spacing(3),
+  },
+  looseWarningText: { fontSize: 13, color: '#FBBF24', lineHeight: 19 },
+  character: { fontSize: 15, color: colors.accent, fontWeight: '700' },
 
   actions: { gap: spacing(2.5) },
 });

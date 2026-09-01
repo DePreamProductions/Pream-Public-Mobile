@@ -3,6 +3,7 @@ import type {
   Condition,
   Figure,
   FigureWithItem,
+  PhotoKind,
   Signature,
   Status,
 } from './types';
@@ -42,10 +43,12 @@ export async function listFigures(
   const q = opts.query?.trim();
   if (q) {
     where.push(
-      `(f.name LIKE ? OR IFNULL(f.series,'') LIKE ? OR IFNULL(f.manufacturer,'') LIKE ? OR IFNULL(f.barcode,'') LIKE ?)`
+      `(f.name LIKE ? OR IFNULL(f.series,'') LIKE ? OR IFNULL(f.manufacturer,'') LIKE ?
+        OR IFNULL(f.barcode,'') LIKE ? OR IFNULL(f.character,'') LIKE ?
+        OR IFNULL(f.line,'') LIKE ? OR IFNULL(f.colors,'') LIKE ?)`
     );
     const like = `%${q}%`;
-    params.push(like, like, like, like);
+    params.push(like, like, like, like, like, like, like);
   }
 
   if (opts.statuses?.length) {
@@ -98,8 +101,9 @@ export async function createFigure(input: FigureInput): Promise<number> {
   const ts = nowIso();
   const res = await db.runAsync(
     `INSERT INTO figures
-       (name, series, manufacturer, scale, barcode, release_date, msrp, notes, image_uri, created_at, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+       (name, series, manufacturer, scale, barcode, release_date, msrp, notes, image_uri,
+        character, line, colors, created_at, updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     [
       input.name.trim(),
       nullify(input.series),
@@ -110,6 +114,9 @@ export async function createFigure(input: FigureInput): Promise<number> {
       input.msrp ?? null,
       nullify(input.notes),
       nullify(input.image_uri),
+      nullify(input.character),
+      nullify(input.line),
+      nullify(input.colors),
       ts,
       ts,
     ]
@@ -125,7 +132,8 @@ export async function updateFigure(
   await db.runAsync(
     `UPDATE figures SET
        name = ?, series = ?, manufacturer = ?, scale = ?, barcode = ?,
-       release_date = ?, msrp = ?, notes = ?, image_uri = ?, updated_at = ?
+       release_date = ?, msrp = ?, notes = ?, image_uri = ?,
+       character = ?, line = ?, colors = ?, updated_at = ?
      WHERE id = ?`,
     [
       input.name.trim(),
@@ -137,10 +145,23 @@ export async function updateFigure(
       input.msrp ?? null,
       nullify(input.notes),
       nullify(input.image_uri),
+      nullify(input.character),
+      nullify(input.line),
+      nullify(input.colors),
       nowIso(),
       id,
     ]
   );
+}
+
+/** Setzt nur die Farben – z. B. wenn beim Scan das erste Foto dazukommt. */
+export async function setFigureColors(id: number, colors: string | null): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE figures SET colors = ?, updated_at = ? WHERE id = ?', [
+    colors,
+    nowIso(),
+    id,
+  ]);
 }
 
 export async function deleteFigure(id: number): Promise<void> {
@@ -207,15 +228,48 @@ export async function addSignature(
   figureId: number,
   dhash: string,
   hist: number[],
-  photoUri: string | null
+  photoUri: string | null,
+  kind: PhotoKind = 'unknown'
 ): Promise<number> {
   const db = await getDb();
   const res = await db.runAsync(
-    `INSERT INTO signatures (figure_id, dhash, hist, photo_uri, created_at)
-     VALUES (?,?,?,?,?)`,
-    [figureId, dhash, JSON.stringify(hist), photoUri, nowIso()]
+    `INSERT INTO signatures (figure_id, dhash, hist, photo_uri, kind, created_at)
+     VALUES (?,?,?,?,?,?)`,
+    [figureId, dhash, JSON.stringify(hist), photoUri, kind, nowIso()]
   );
   return res.lastInsertRowId;
+}
+
+export async function setSignatureKind(id: number, kind: PhotoKind): Promise<void> {
+  const db = await getDb();
+  await db.runAsync('UPDATE signatures SET kind = ? WHERE id = ?', [kind, id]);
+}
+
+export interface PhotoCounts {
+  loose: number;
+  boxed: number;
+  unknown: number;
+  total: number;
+}
+
+/**
+ * Wie viele Referenzfotos welcher Art zu einer Figur vorliegen. Grundlage für
+ * den Hinweis „von der hast du noch kein ausgepacktes Foto".
+ */
+export async function getPhotoCounts(figureId: number): Promise<PhotoCounts> {
+  const db = await getDb();
+  const rows = await db.getAllAsync<{ kind: PhotoKind; n: number }>(
+    'SELECT kind, COUNT(*) AS n FROM signatures WHERE figure_id = ? GROUP BY kind',
+    [figureId]
+  );
+  const counts: PhotoCounts = { loose: 0, boxed: 0, unknown: 0, total: 0 };
+  for (const row of rows) {
+    if (row.kind === 'loose' || row.kind === 'boxed' || row.kind === 'unknown') {
+      counts[row.kind] = row.n;
+    }
+    counts.total += row.n;
+  }
+  return counts;
 }
 
 export async function listSignatures(): Promise<Signature[]> {

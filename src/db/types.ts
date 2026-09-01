@@ -18,6 +18,19 @@ export type Status =
 
 export type Condition = 'mib' | 'opened' | 'loose' | 'damaged';
 
+/**
+ * Art einer Referenzaufnahme. Der Unterschied ist wichtig: ein Foto der
+ * Verpackung hilft nicht, eine ausgepackte Figur im Regal wiederzuerkennen –
+ * und umgekehrt.
+ */
+export type PhotoKind = 'loose' | 'boxed' | 'unknown';
+
+export const PHOTO_KIND_META: Record<PhotoKind, { label: string; short: string }> = {
+  loose: { label: 'Ausgepackt', short: 'Ausgepackt' },
+  boxed: { label: 'In Verpackung', short: 'Verpackung' },
+  unknown: { label: 'Nicht zugeordnet', short: 'Unklar' },
+};
+
 export interface Figure {
   id: number;
   name: string;
@@ -29,6 +42,12 @@ export interface Figure {
   msrp: number | null;
   notes: string | null;
   image_uri: string | null;
+  /** Dargestellte Figur, z. B. "Hatsune Miku". */
+  character: string | null;
+  /** Produktlinie, z. B. "Nendoroid", "figma", "POP UP PARADE". */
+  line: string | null;
+  /** Dominante Farben als JSON-Array von Hex-Werten. */
+  colors: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -64,6 +83,7 @@ export interface Signature {
   dhash: string;
   hist: string;
   photo_uri: string | null;
+  kind: PhotoKind;
   created_at: string;
 }
 

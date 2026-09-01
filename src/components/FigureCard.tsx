@@ -4,6 +4,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { STATUS_META, daysUntil, isUpcoming, type FigureWithItem, type Status } from '../db/types';
 import { colors, radius, spacing } from '../theme';
 import { formatRelativeDays } from '../lib/format';
+import { ColorSwatches } from './PhotoCheck';
 import { Card } from './ui';
 
 export function StatusBadge({ status, small }: { status: Status | null; small?: boolean }) {
@@ -43,7 +44,9 @@ export function FigureCard({
   onPress: () => void;
 }) {
   const upcoming = isUpcoming(figure.release_date);
-  const subtitle = [figure.series, figure.manufacturer].filter(Boolean).join(' · ');
+  const subtitle = [figure.line, figure.series, figure.manufacturer]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <Card style={styles.card} onPress={onPress}>
@@ -75,6 +78,7 @@ export function FigureCard({
         ) : null}
         <View style={styles.badges}>
           <StatusBadge status={figure.status} small />
+          <ColorSwatches raw={figure.colors} compact />
           {figure.status && (figure.quantity ?? 1) > 1 ? (
             <Text style={styles.quantity}>×{figure.quantity}</Text>
           ) : null}

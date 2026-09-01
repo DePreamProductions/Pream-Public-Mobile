@@ -1,6 +1,7 @@
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import UPNG from 'upng-js';
 
+import { dominantColors, type DominantColor } from './colors';
 import {
   DHASH_H,
   DHASH_W,
@@ -48,16 +49,34 @@ async function readPixels(
   return rgba;
 }
 
-/** Berechnet dHash + Farbhistogramm für ein Foto. */
-export async function signatureFromUri(uri: string): Promise<ImageSignature> {
+export interface PhotoAnalysis {
+  signature: ImageSignature;
+  /** Dominante Farben – fallen bei der Histogramm-Berechnung mit ab. */
+  colors: DominantColor[];
+}
+
+/**
+ * Wertet ein Foto einmal vollständig aus: Signatur für die Wiedererkennung und
+ * dominante Farben fürs Formular. Beides aus denselben zwei Verkleinerungen,
+ * die Farben kosten also keinen zusätzlichen Bildzugriff.
+ */
+export async function analyzePhoto(uri: string): Promise<PhotoAnalysis> {
   const [dhashPixels, histPixels] = await Promise.all([
     readPixels(uri, DHASH_W, DHASH_H),
     readPixels(uri, HIST_SIZE, HIST_SIZE),
   ]);
   return {
-    dhash: dhashFromRgba(dhashPixels, DHASH_W, DHASH_H),
-    hist: histogramFromRgba(histPixels),
+    signature: {
+      dhash: dhashFromRgba(dhashPixels, DHASH_W, DHASH_H),
+      hist: histogramFromRgba(histPixels),
+    },
+    colors: dominantColors(histPixels),
   };
+}
+
+/** Berechnet dHash + Farbhistogramm für ein Foto. */
+export async function signatureFromUri(uri: string): Promise<ImageSignature> {
+  return (await analyzePhoto(uri)).signature;
 }
 
 /**

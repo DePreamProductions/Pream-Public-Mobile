@@ -8,6 +8,7 @@ import { getDb } from '../db';
 import { getStats, type Stats } from '../db/repo';
 import { exportBackup, importBackup } from '../lib/backup';
 import { seedDemoData } from '../lib/demo';
+import { isOcrAvailable } from '../lib/ocr';
 import { colors, spacing } from '../theme';
 
 export default function SettingsScreen() {
@@ -165,16 +166,37 @@ export default function SettingsScreen() {
         <Card>
           <SectionTitle>Wie die Erkennung arbeitet</SectionTitle>
           <Text style={styles.body}>
-            <Text style={styles.bold}>Barcode</Text> ist der zuverlässige Weg: Der
-            EAN auf der Verpackung ist eindeutig, wird offline gelesen und trifft
-            immer.{'\n\n'}
-            <Text style={styles.bold}>Foto</Text> ist für lose Figuren gedacht. Die
-            App vergleicht Bildaufbau und Farbverteilung mit deinen
-            Referenzfotos – komplett auf dem Gerät, ohne Server. Sie schlägt
-            deshalb Kandidaten vor, statt eine Figur zu behaupten. Jedes
-            bestätigte Foto wird zur neuen Referenz, dadurch wird die Trefferquote
-            mit der Zeit besser.
+            <Text style={styles.bold}>Barcode</Text> identifiziert die
+            Verpackung: eindeutig, offline, trifft immer – sobald der Code einmal
+            hinterlegt ist.{'\n\n'}
+            <Text style={styles.bold}>Foto</Text> ist für ausgepackte Figuren im
+            Regal. Die App vergleicht Bildaufbau und Farbverteilung mit deinen
+            Referenzfotos, komplett auf dem Gerät. Sie schlägt Kandidaten vor,
+            statt eine Figur zu behaupten; jedes bestätigte Foto wird zur neuen
+            Referenz.{'\n\n'}
+            Deshalb prüft die App bei <Text style={styles.bold}>jedem
+            Barcode-Treffer</Text> mit, ob ein ausgepacktes Foto vorliegt – sonst
+            erkennst du die Figur später ohne Karton nicht wieder.
           </Text>
+        </Card>
+
+        <Card>
+          <SectionTitle>Daten automatisch übernehmen</SectionTitle>
+          <Text style={styles.body}>
+            Im Formular liest <Text style={styles.bold}>„Karton fotografieren"</Text>{' '}
+            die Aufschrift der Verpackung und leitet daraus Produktlinie,
+            Hersteller, Charakter, Reihe und Maßstab ab – etwa Nendoroid,
+            figma, POP UP PARADE, Luminasta oder Noodle Stopper. Die
+            dominanten Farben kommen direkt aus dem Foto.{'\n\n'}
+            Alles läuft offline. Es gibt keine öffentliche Produktdatenbank für
+            Anime-Figuren, deshalb rät die App aus dem, was sie sieht – und
+            überschreibt nie ein Feld, das du selbst gefüllt hast.
+          </Text>
+          <Row
+            label="Texterkennung"
+            value={isOcrAvailable() ? 'verfügbar' : 'in diesem Build nicht verfügbar'}
+            valueColor={isOcrAvailable() ? '#34D399' : colors.textDim}
+          />
         </Card>
 
         <Card>
