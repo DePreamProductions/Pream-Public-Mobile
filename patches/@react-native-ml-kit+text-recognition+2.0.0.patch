@@ -1,0 +1,37 @@
+diff --git a/node_modules/@react-native-ml-kit/text-recognition/android/build.gradle b/node_modules/@react-native-ml-kit/text-recognition/android/build.gradle
+index 6a2e36f..185fa1d 100644
+--- a/node_modules/@react-native-ml-kit/text-recognition/android/build.gradle
++++ b/node_modules/@react-native-ml-kit/text-recognition/android/build.gradle
+@@ -30,6 +30,7 @@ buildscript {
+ }
+ 
+ android {
++    namespace 'com.rnmlkit.textrecognition'
+     compileSdkVersion safeExtGet('compileSdkVersion', DEFAULT_COMPILE_SDK_VERSION)
+     buildToolsVersion safeExtGet('buildToolsVersion', DEFAULT_BUILD_TOOLS_VERSION)
+     defaultConfig {
+@@ -63,12 +64,6 @@ dependencies {
+     implementation 'com.facebook.react:react-native:+'  // From node_modules
+     // To recognize Latin script
+     implementation 'com.google.mlkit:text-recognition:16.0.1'
+-    // To recognize Chinese script
+-    implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+-    // To recognize Devanagari script
+-    implementation 'com.google.mlkit:text-recognition-devanagari:16.0.1'
+     // To recognize Japanese script
+     implementation 'com.google.mlkit:text-recognition-japanese:16.0.1'
+-    // To recognize Korean script
+-    implementation 'com.google.mlkit:text-recognition-korean:16.0.1'
+ }
+diff --git a/node_modules/@react-native-ml-kit/text-recognition/android/src/main/AndroidManifest.xml b/node_modules/@react-native-ml-kit/text-recognition/android/src/main/AndroidManifest.xml
+index a088559..35c4548 100644
+--- a/node_modules/@react-native-ml-kit/text-recognition/android/src/main/AndroidManifest.xml
++++ b/node_modules/@react-native-ml-kit/text-recognition/android/src/main/AndroidManifest.xml
+@@ -1,6 +1,5 @@
+ <!-- AndroidManifest.xml -->
+ 
+-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-          package="com.rnmlkit.textrecognition">
++<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ 
+ </manifest>

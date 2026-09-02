@@ -21,6 +21,7 @@ import {
   clearStatus,
   deleteFigure,
   deleteSignature,
+  fillMissingFigureFields,
   getFigure,
   listSignaturesFor,
   setFigureBarcode,
@@ -44,11 +45,26 @@ import {
 import { formatDate, formatMoney, formatRelativeDays } from '../lib/format';
 import { describeBarcode, readBarcodeFromImage } from '../lib/barcodeFromImage';
 import { serializeColors } from '../lib/colors';
+import { parseFigureText } from '../lib/figuremeta';
+import { isOcrAvailable, readTextFromImage } from '../lib/ocr';
 import { pickImage } from '../lib/pickImage';
 import { deletePhoto, persistPhoto } from '../lib/photos';
 import { analyzePhoto } from '../lib/signature';
 import type { ScreenProps } from '../navigation';
 import { colors, radius, spacing } from '../theme';
+
+
+/** Spaltennamen für die Rückmeldung nach dem Auswerten der Verpackung. */
+const FIELD_LABELS: Record<string, string> = {
+  name: 'Name',
+  series: 'Reihe',
+  manufacturer: 'Hersteller',
+  scale: 'Maßstab',
+  barcode: 'Barcode',
+  release_date: 'Erscheinungsdatum',
+  character: 'Charakter',
+  line: 'Produktlinie',
+};
 
 export default function FigureDetailScreen({ route, navigation }: ScreenProps<'FigureDetail'>) {
   const { id } = route.params;
@@ -131,16 +147,19 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
   );
 
   /**
-   * Barcode nachträglich erfassen. Gedacht für Figuren, die man zuerst nur
+   * Verpackung nachträglich auswerten. Gedacht für Figuren, die man zuerst nur
    * ausgepackt fotografiert hat – der Karton taucht oft erst später wieder auf.
+   * Liest Barcode und Aufdruck und füllt damit alles, was noch leer ist.
    */
-  const captureBarcode = useCallback(async () => {
+  const capturePackaging = useCallback(async () => {
     if (!figure) return;
     const uri = await pickImage('camera');
     if (!uri) return;
     setAddingPhoto(true);
     try {
-      const result = await readBarcodeFromImage(uri);
+      const scanned = await readBarcodeFromImage(uri);
+      const text = isOcrAvailable() ? await readTextFromImage(uri) : null;
+      const meta = text ? parseFigureText(text) : null;
       const stored = await persistPhoto(uri);
 
       // Das Foto bleibt als Beleg erhalten, zählt aber nicht fürs Matching.
@@ -154,22 +173,40 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
           'barcode'
         );
       } catch (e) {
-        console.warn('[detail] Barcode-Foto konnte nicht ausgewertet werden:', e);
+        console.warn('[detail] Verpackungsfoto konnte nicht ausgewertet werden:', e);
       }
 
-      if (result) {
-        await setFigureBarcode(figure.id, result.value);
-        Alert.alert(
-          'Barcode hinterlegt',
-          `${result.value}\n${describeBarcode(result)}\n\nAb jetzt wird diese Figur beim Scannen der Verpackung sofort erkannt.`
-        );
-      } else {
-        Alert.alert(
-          'Kein Barcode lesbar',
-          'Das Foto ist hinterlegt, die Ziffern waren aber nicht zu entziffern. ' +
-            'Nimm den Code formatfüllend und gerade auf, oder tipp ihn über „Bearbeiten" ein.'
+      const summary: string[] = [];
+      const code = scanned?.value ?? meta?.barcode;
+      if (code && !figure.barcode) {
+        await setFigureBarcode(figure.id, code);
+        summary.push(
+          `Barcode: ${code}${scanned ? ` (${describeBarcode(scanned)})` : ' (aus dem Aufdruck)'}`
         );
       }
+
+      if (meta) {
+        const filled = await fillMissingFigureFields(figure.id, {
+          name: meta.name ?? null,
+          series: meta.series ?? null,
+          manufacturer: meta.manufacturer ?? null,
+          scale: meta.scale ?? null,
+          release_date: meta.releaseDate ?? null,
+          character: meta.character ?? null,
+          line: meta.line ?? null,
+        });
+        for (const column of filled) {
+          summary.push(FIELD_LABELS[column] ?? column);
+        }
+      }
+
+      Alert.alert(
+        summary.length ? 'Von der Verpackung übernommen' : 'Nichts Neues gefunden',
+        summary.length
+          ? `${summary.join('\n')}\n\nBereits gefüllte Felder wurden nicht angetastet.`
+          : 'Auf dem Foto war weder ein Barcode noch verwertbarer Text zu lesen, oder alle Felder sind schon gefüllt. ' +
+              'Halte die Vorderseite formatfüllend, gerade und gut beleuchtet ins Bild.'
+      );
       load();
     } catch (error) {
       Alert.alert(
@@ -466,9 +503,9 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
           {!figure.barcode ? (
             <View style={styles.looseWarning}>
               <Text style={styles.looseWarningText}>
-                🔢 Kein Barcode hinterlegt. Fotografiere ihn nach, sobald der
-                Karton greifbar ist – danach wird die Verpackung beim Scannen
-                sofort erkannt.
+                🔢 Kein Barcode hinterlegt. Fotografiere die Verpackung, sobald
+                der Karton greifbar ist – Barcode und fehlende Angaben werden
+                daraus übernommen.
               </Text>
             </View>
           ) : null}
@@ -496,11 +533,11 @@ export default function FigureDetailScreen({ route, navigation }: ScreenProps<'F
               onPress={() => addReferencePhoto('boxed')}
             />
             <Button
-              label={figure.barcode ? 'Barcode neu erfassen' : 'Barcode nachtragen'}
+              label={figure.barcode ? 'Verpackung neu auswerten' : 'Verpackung auswerten'}
               icon="🔢"
               variant="secondary"
               disabled={addingPhoto}
-              onPress={captureBarcode}
+              onPress={capturePackaging}
             />
           </View>
           {signatures.length > 0 ? (

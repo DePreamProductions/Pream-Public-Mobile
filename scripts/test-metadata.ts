@@ -16,8 +16,10 @@ import {
 import {
   barcodeInfo,
   isValidGs1Checksum,
+  normalizeFullWidth,
   parseFigureText,
 } from '../src/lib/figuremeta.ts';
+import { mergeRecognizedText } from '../src/lib/ocr.ts';
 import {
   MATCHABLE_KINDS,
   PHOTO_KIND_META,
@@ -198,6 +200,101 @@ console.log('\nparseFigureText – weitere Felder');
     parseFigureText('Nendoroid Hatsune Miku').matched.join(' | '));
 }
 
+
+
+console.log('\nZeichen voller Breite');
+{
+  check('Ziffern werden normalisiert', normalizeFullWidth('１／７スケール') === '1/7スケール',
+    normalizeFullWidth('１／７スケール'));
+  check('Buchstaben werden normalisiert', normalizeFullWidth('ＮｅｎｄｏｒｏｉＤ') === 'NendoroiD');
+  check('Ideographisches Leerzeichen wird normal', normalizeFullWidth('初音　ミク') === '初音 ミク');
+  check('normale Zeichen bleiben unberührt', normalizeFullWidth('Nendoroid 1/7') === 'Nendoroid 1/7');
+  check('Kana bleiben erhalten', normalizeFullWidth('ねんどろいど') === 'ねんどろいど');
+}
+
+console.log('\nJapanische Kartonaufdrucke');
+{
+  // So sieht die OCR eines typischen Kartons aus: Blöcke ohne feste Reihenfolge.
+  const karton = [
+    'グッドスマイルカンパニー',
+    'ねんどろいど',
+    '初音ミク Symphony 2023 Ver.',
+    'ノンスケール',
+    '全高約100mm',
+    '2026年3月発売',
+    '¥7,800（税込）',
+    'JAN 4571245299154',
+    'MADE IN CHINA',
+  ].join('\n');
+  const m = parseFigureText(karton);
+
+  check('erkennt ねんどろいど als Nendoroid', m.line === 'Nendoroid', m.line);
+  check('erkennt グッドスマイルカンパニー', m.manufacturer === 'Good Smile Company', m.manufacturer);
+  check('erkennt 初音ミク', m.character === 'Hatsune Miku', m.character);
+  check('liest 2026年3月発売 als Datum', m.releaseDate === '2026-03-01', m.releaseDate);
+  check('liest 全高約100mm', m.scale === '100 mm', m.scale);
+  check('liest den Preis im Wortlaut', m.priceNote === '¥7.800', m.priceNote);
+  check('nimmt die Ver.-Zeile als Namen', m.name === '初音ミク Symphony 2023 Ver.', m.name);
+
+  const scaleBox = [
+    '初音ミク',
+    '1/7スケール塗装済み完成品フィギュア',
+    'マックスファクトリー',
+    '2025年11月',
+  ].join('\n');
+  const ms = parseFigureText(scaleBox);
+  check('liest 1/7スケール', ms.scale === '1/7', ms.scale);
+  check('erkennt マックスファクトリー', ms.manufacturer === 'Max Factory', ms.manufacturer);
+  check('Datum ohne 発売', ms.releaseDate === '2025-11-01', ms.releaseDate);
+  check('Name ist die längste Zeile mit dem Charakter',
+    ms.name === '1/7スケール塗装済み完成品フィギュア' || ms.name === '初音ミク',
+    ms.name);
+
+  const kanjiScale = parseFigureText('初音ミク 8分の1 セガ');
+  check('liest 8分の1 als Maßstab', kanjiScale.scale === '1/8', kanjiScale.scale);
+  check('erkennt セガ', kanjiScale.manufacturer === 'SEGA', kanjiScale.manufacturer);
+
+  const fullWidth = parseFigureText('初音ミク　１／７スケール　２０２６年３月発売');
+  check('kommt mit Zeichen voller Breite klar', fullWidth.scale === '1/7', fullWidth.scale);
+  check('Datum in voller Breite', fullWidth.releaseDate === '2026-03-01', fullWidth.releaseDate);
+
+  const yen = parseFigureText('本体価格 12,000円');
+  check('liest den Preis in der Form „円"', yen.priceNote === '¥12.000', yen.priceNote);
+
+  const nonScale = parseFigureText('ねんどろいど 初音ミク ノンスケール');
+  check('erkennt ノンスケール', /Non-Scale/.test(nonScale.scale ?? ''), nonScale.scale);
+
+  const noodle = parseFigureText('ヌードルストッパーフィギュア 初音ミク フリュー');
+  check('erkennt ヌードルストッパー', noodle.line === 'Noodle Stopper', noodle.line);
+  check('erkennt フリュー', noodle.manufacturer === 'FuRyu', noodle.manufacturer);
+}
+
+console.log('\nBarcode aus dem Kartonaufdruck');
+{
+  const valid = '4006381333931';
+  const m = parseFigureText(`ねんどろいど\nJAN ${valid}\n初音ミク`);
+  check('liest einen gültigen Code aus dem Text', m.barcode === valid, m.barcode);
+
+  const spaced = parseFigureText(`JAN 4 006381 333931`);
+  check('toleriert Leerzeichen im Code', spaced.barcode === valid, spaced.barcode);
+
+  const broken = parseFigureText('JAN 4006381333932');
+  check('verwirft einen Code mit falscher Prüfziffer', broken.barcode === undefined, String(broken.barcode));
+
+  const noise = parseFigureText('2026年3月発売 全高約180mm');
+  check('hält Datums- und Größenangaben nicht für Barcodes', noise.barcode === undefined, String(noise.barcode));
+}
+
+console.log('\nZusammenführen der OCR-Durchläufe');
+{
+  check('doppelte Zeilen erscheinen einmal',
+    mergeRecognizedText('初音ミク\nNendoroid', 'Nendoroid\nGood Smile') === '初音ミク\nNendoroid\nGood Smile',
+    JSON.stringify(mergeRecognizedText('初音ミク\nNendoroid', 'Nendoroid\nGood Smile')));
+  check('Leerzeilen fallen weg', mergeRecognizedText('a\n\n\nb') === 'a\nb');
+  check('Groß-/Kleinschreibung gilt als gleich', mergeRecognizedText('Miku', 'miku') === 'Miku');
+  check('unterschiedliche Abstände gelten als gleich', mergeRecognizedText('Good Smile', 'GoodSmile') === 'Good Smile');
+  check('leere Eingabe ergibt leeren Text', mergeRecognizedText('', '') === '');
+}
 
 console.log('\nFoto-Arten');
 {

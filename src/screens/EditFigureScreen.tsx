@@ -4,6 +4,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -51,10 +52,9 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
 
   const [loading, setLoading] = useState(isEdit);
   const [saving, setSaving] = useState(false);
-  const [photoBusy, setPhotoBusy] = useState(false);
   const [smartBusy, setSmartBusy] = useState(false);
   const [smartInfo, setSmartInfo] = useState<string[] | null>(null);
-  const [barcodeInfoText, setBarcodeInfoText] = useState<string | null>(null);
+  const [showOptional, setShowOptional] = useState(false);
 
   const [name, setName] = useState('');
   const [character, setCharacter] = useState('');
@@ -157,31 +157,6 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
     []
   );
 
-  /** Barcode fotografieren: füllt die Zahlenreihe und behält das Bild als Beleg. */
-  const addBarcodePhoto = useCallback(async () => {
-    const uri = await pickImage('camera');
-    if (!uri) return;
-    setPhotoBusy(true);
-    setBarcodeInfoText(null);
-    try {
-      const result = await readBarcodeFromImage(uri);
-      const key = `new:${nextKey.current++}`;
-      setPhotos((prev) => [...prev, { key, uri, kind: 'barcode' }]);
-
-      if (result) {
-        setBarcode(result.value);
-        setBarcodeInfoText(`${result.value} erkannt — ${describeBarcode(result)}`);
-      } else {
-        setBarcodeInfoText(
-          'Auf dem Bild war kein Barcode lesbar. Das Foto ist trotzdem hinterlegt — ' +
-            'die Ziffern kannst du unten eintippen. Tipp: den Code formatfüllend und gerade aufnehmen.'
-        );
-      }
-    } finally {
-      setPhotoBusy(false);
-    }
-  }, []);
-
   const onPressPhoto = useCallback(
     (photo: TrayPhoto) => {
       const meta = PHOTO_KIND_META[photo.kind];
@@ -234,10 +209,14 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
 
   /* --------------------------------------------------- Automatisch füllen */
 
+  /**
+   * Übernimmt erkannte Werte nur in leere Felder – eigene Eingaben werden
+   * nie überschrieben.
+   */
   const applyMeta = useCallback(
-    (text: string, sourceLabel: string) => {
+    (text: string, sourceLabel: string, extraLines: string[] = []) => {
       const meta = parseFigureText(text);
-      const applied: string[] = [];
+      const applied: string[] = [...extraLines];
 
       const fill = (
         value: string | undefined,
@@ -257,48 +236,71 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
       fill(meta.series, series, setSeries, 'Reihe');
       fill(meta.scale, scale, setScale, 'Maßstab');
       fill(meta.name, name, setName, 'Name');
+      fill(meta.releaseDate, releaseDate, setReleaseDate, 'Erscheinungsdatum');
+      fill(meta.barcode, barcode, setBarcode, 'Barcode (aus dem Aufdruck)');
+
+      // Der Kartonpreis steht in Yen; das UVP-Feld rechnet in Euro. Statt still
+      // umzurechnen, landet er im Wortlaut in den Notizen.
+      if (meta.priceNote && !notes.includes(meta.priceNote)) {
+        const addition = `Preis laut Verpackung: ${meta.priceNote}`;
+        setNotes((prev) => (prev.trim() ? `${prev}\n${addition}` : addition));
+        applied.push(addition);
+      }
 
       setSmartInfo(
         applied.length
           ? [`Aus ${sourceLabel} übernommen:`, ...applied]
           : [
               `Aus ${sourceLabel} ließ sich nichts Neues ableiten.`,
-              'Entweder sind die Felder schon gefüllt, oder der Text war nicht eindeutig.',
+              'Entweder sind die Felder schon gefüllt, oder der Aufdruck war nicht lesbar.',
             ]
       );
     },
-    [character, line, manufacturer, name, scale, series]
+    [barcode, character, line, manufacturer, name, notes, releaseDate, scale, series]
   );
 
-  const smartFillFromPhoto = useCallback(async () => {
-    if (!isOcrAvailable()) {
-      Alert.alert(
-        'Texterkennung nicht verfügbar',
-        'Dieser Build enthält keine Texterkennung. Tipp den Namen ein und nutze „Aus dem Namen ableiten".'
-      );
-      return;
-    }
+  /**
+   * Ein Foto der Verpackung, aus dem alles gezogen wird: Barcode aus dem
+   * Strichcode, Produktdaten aus dem Aufdruck (japanisch wie lateinisch), und
+   * das Bild bleibt als Referenz erhalten.
+   */
+  const capturePackaging = useCallback(async () => {
     const uri = await pickImage('camera');
     if (!uri) return;
     setSmartBusy(true);
     setSmartInfo(null);
     try {
-      const text = await readTextFromImage(uri);
-      if (!text) {
-        setSmartInfo([
-          'Auf dem Bild war kein lesbarer Text.',
-          'Halte die Vorderseite des Kartons formatfüllend und gut beleuchtet ins Bild.',
-        ]);
-        return;
+      const extras: string[] = [];
+
+      // Strichcode zuerst: der ist eindeutig und schlägt jeden Textfund.
+      const scanned = await readBarcodeFromImage(uri);
+      if (scanned && !barcode.trim()) {
+        setBarcode(scanned.value);
+        extras.push(`Barcode: ${scanned.value} (${describeBarcode(scanned)})`);
       }
-      applyMeta(text, 'dem Kartonfoto');
+
+      const text = isOcrAvailable() ? await readTextFromImage(uri) : null;
+
       const key = `new:${nextKey.current++}`;
       setPhotos((prev) => [...prev, { key, uri, kind: 'boxed' }]);
       setPrimaryKey((prev) => prev ?? key);
+
+      if (text) {
+        applyMeta(text, 'dem Foto der Verpackung', extras);
+      } else if (extras.length) {
+        setSmartInfo(['Aus dem Foto der Verpackung übernommen:', ...extras]);
+      } else {
+        setSmartInfo([
+          isOcrAvailable()
+            ? 'Auf dem Foto war weder Text noch ein Barcode lesbar.'
+            : 'Dieser Build enthält keine Texterkennung, und ein Barcode war nicht lesbar.',
+          'Halte die Vorderseite formatfüllend, gerade und gut beleuchtet ins Bild.',
+        ]);
+      }
     } finally {
       setSmartBusy(false);
     }
-  }, [applyMeta]);
+  }, [applyMeta, barcode]);
 
   const smartFillFromName = useCallback(() => {
     if (!name.trim()) {
@@ -481,59 +483,24 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
                 icon="📷"
                 variant={looseCount === 0 ? 'primary' : 'secondary'}
                 onPress={() => addPhoto('loose')}
-                disabled={photoBusy || saving}
+                disabled={smartBusy || saving}
               />
               <Button
-                label="Foto der Verpackung"
+                label={smartBusy ? 'Verpackung wird gelesen …' : 'Verpackung fotografieren'}
                 icon="📦"
-                variant="secondary"
-                onPress={() => addPhoto('boxed')}
-                disabled={photoBusy || saving}
-              />
-              <Button
-                label={photoBusy ? 'Barcode wird gelesen …' : 'Barcode fotografieren'}
-                icon="🔢"
-                variant="secondary"
-                onPress={addBarcodePhoto}
-                loading={photoBusy}
-              />
-            </View>
-
-            {barcodeInfoText ? (
-              <View style={styles.infoBox}>
-                <Text style={styles.infoBoxText}>{barcodeInfoText}</Text>
-              </View>
-            ) : null}
-
-            <Text style={styles.hint}>
-              Das Hauptbild erscheint in der Sammlungsliste. Barcode-Aufnahmen
-              bleiben vom Bildabgleich ausgenommen – sonst würden sie sich
-              untereinander ähneln und Fehltreffer erzeugen.
-            </Text>
-          </Card>
-
-          <Card>
-            <SectionTitle>Automatisch ausfüllen</SectionTitle>
-            <Text style={styles.body}>
-              Fotografiere die Vorderseite des Kartons – die Schrift wird auf dem
-              Gerät gelesen und Produktlinie, Hersteller, Charakter und Maßstab
-              werden daraus abgeleitet. Bereits gefüllte Felder bleiben unangetastet.
-            </Text>
-            <View style={styles.smartButtons}>
-              <Button
-                label={smartBusy ? 'Karton wird gelesen …' : 'Karton fotografieren'}
-                icon="🔎"
-                onPress={smartFillFromPhoto}
+                variant={looseCount === 0 ? 'secondary' : 'primary'}
+                onPress={capturePackaging}
                 loading={smartBusy}
               />
-              <Button
-                label="Aus dem Namen ableiten"
-                icon="✨"
-                variant="secondary"
-                onPress={smartFillFromName}
-                disabled={smartBusy}
-              />
             </View>
+
+            <Text style={styles.hint}>
+              Das Foto der Verpackung wird direkt ausgewertet: Barcode aus dem
+              Strichcode, Name, Hersteller, Produktlinie, Maßstab und
+              Erscheinungsdatum aus dem Aufdruck – japanische Schrift
+              eingeschlossen. Bereits gefüllte Felder bleiben unangetastet.
+            </Text>
+
             {smartInfo ? (
               <View style={styles.infoBox}>
                 {smartInfo.map((row, index) => (
@@ -546,6 +513,21 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
                 ))}
               </View>
             ) : null}
+
+            <Button
+              label="Aus dem eingetippten Namen ableiten"
+              icon="✨"
+              variant="ghost"
+              onPress={smartFillFromName}
+              disabled={smartBusy}
+              style={{ marginTop: spacing(2) }}
+            />
+
+            <Text style={styles.hint}>
+              Das Hauptbild (★) erscheint in der Sammlungsliste. Barcode-Aufnahmen
+              bleiben vom Bildabgleich ausgenommen – sonst würden sie sich
+              untereinander ähneln und Fehltreffer erzeugen.
+            </Text>
           </Card>
 
           <Card>
@@ -557,15 +539,6 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               placeholder="z. B. Nendoroid Hatsune Miku"
               autoCapitalize="words"
             />
-
-            <Field
-              label="Charakter"
-              value={character}
-              onChangeText={setCharacter}
-              placeholder="z. B. Hatsune Miku"
-              autoCapitalize="words"
-            />
-            <QuickPicks options={QUICK_PICKS.characters} value={character} onPick={setCharacter} />
 
             <Field
               label="Produktlinie"
@@ -626,13 +599,6 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               }
             />
             <Field
-              label="UVP"
-              value={msrp}
-              onChangeText={setMsrp}
-              placeholder="24,99"
-              keyboardType="numeric"
-            />
-            <Field
               label="Notizen"
               value={notes}
               onChangeText={setNotes}
@@ -665,8 +631,50 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
               ))}
             </View>
 
-            {status === 'owned' || status === 'duplicate' || status === 'sold' ? (
-              <>
+          </Card>
+
+          <Card>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded: showOptional }}
+              onPress={() => setShowOptional((v) => !v)}
+              style={styles.optionalToggle}
+            >
+              <SectionTitle style={{ marginBottom: 0 }}>
+                Weitere Angaben (optional)
+              </SectionTitle>
+              <Text style={styles.optionalChevron}>{showOptional ? '▲' : '▼'}</Text>
+            </Pressable>
+
+            {!showOptional ? (
+              <Text style={styles.body}>
+                Charakter, Zustand, Kaufdatum und Preis – nichts davon wird
+                gebraucht, um eine Figur anzulegen.
+              </Text>
+            ) : (
+              <View style={styles.optionalBody}>
+                <Field
+                  label="Charakter"
+                  value={character}
+                  onChangeText={setCharacter}
+                  placeholder="Wird meist aus dem Aufdruck erkannt"
+                  autoCapitalize="words"
+                />
+                <QuickPicks
+                  options={QUICK_PICKS.characters}
+                  value={character}
+                  onPick={setCharacter}
+                />
+
+                <Field
+                  label="UVP"
+                  value={msrp}
+                  onChangeText={setMsrp}
+                  placeholder="24,99"
+                  keyboardType="numeric"
+                  hint="In Euro. Ein Yen-Preis vom Karton landet in den Notizen."
+                />
+
                 <SectionTitle style={styles.subSection}>Zustand</SectionTitle>
                 <View style={styles.chipRow}>
                   {(Object.keys(CONDITION_META) as Condition[]).map((c) => (
@@ -700,8 +708,8 @@ export default function EditFigureScreen({ route, navigation }: ScreenProps<'Edi
                   onChangeText={setStorage}
                   placeholder="Vitrine links, Kiste 3 …"
                 />
-              </>
-            ) : null}
+              </View>
+            )}
           </Card>
 
           <View style={styles.actions}>
@@ -774,6 +782,14 @@ const styles = StyleSheet.create({
   },
 
   colorBlock: { marginTop: spacing(2) },
+  optionalToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: spacing(2),
+  },
+  optionalChevron: { color: colors.textFaint, fontSize: 12, fontWeight: '700' },
+  optionalBody: { marginTop: spacing(3) },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing(2) },
   subSection: { marginTop: spacing(5) },
   spacer: { height: spacing(5) },

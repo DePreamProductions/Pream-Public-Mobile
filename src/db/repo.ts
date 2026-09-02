@@ -340,6 +340,46 @@ export async function setPrimaryImage(
   ]);
 }
 
+/**
+ * Füllt ausschließlich Spalten, die noch leer sind. Für nachträglich erkannte
+ * Daten gedacht: eigene Eingaben dürfen dabei nie überschrieben werden.
+ * Gibt die Namen der tatsächlich gefüllten Felder zurück.
+ */
+export async function fillMissingFigureFields(
+  figureId: number,
+  values: Partial<Record<'name' | 'series' | 'manufacturer' | 'scale' | 'barcode' | 'release_date' | 'character' | 'line', string | null>>
+): Promise<string[]> {
+  const db = await getDb();
+  const current = await db.getFirstAsync<Record<string, string | null>>(
+    'SELECT name, series, manufacturer, scale, barcode, release_date, character, line FROM figures WHERE id = ?',
+    [figureId]
+  );
+  if (!current) return [];
+
+  const filled: string[] = [];
+  const sets: string[] = [];
+  const params: (string | number)[] = [];
+
+  for (const [column, value] of Object.entries(values)) {
+    const clean = nullify(value ?? null);
+    if (!clean) continue;
+    // "name" ist immer belegt; ein leerer Platzhalter zählt trotzdem als leer.
+    const existing = (current[column] ?? '').trim();
+    if (existing) continue;
+    sets.push(`${column} = ?`);
+    params.push(clean);
+    filled.push(column);
+  }
+
+  if (!sets.length) return [];
+  params.push(nowIso(), figureId);
+  await db.runAsync(
+    `UPDATE figures SET ${sets.join(', ')}, updated_at = ? WHERE id = ?`,
+    params
+  );
+  return filled;
+}
+
 /** Trägt einen nachträglich erfassten Barcode ein. */
 export async function setFigureBarcode(
   figureId: number,

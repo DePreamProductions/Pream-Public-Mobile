@@ -138,31 +138,52 @@ sofort erkannt.
 
 Es gibt **keine freie öffentliche API für Anime-Figuren** (MyFigureCollection,
 Good Smile Company und die Shops bieten keine an, und generische Barcode-APIs
-kennen japanische Figuren praktisch nicht). Die App leitet die Daten deshalb
-selbst ab – offline, ohne Schlüssel, ohne Konto:
+kennen japanische Figuren praktisch nicht). Die App liest deshalb die
+Verpackung selbst – offline, ohne Schlüssel, ohne Konto.
 
-1. **OCR des Kartons** (Google ML Kit, auf dem Gerät) liest die Aufschrift.
-2. **Produktlinien-Parser** schließt daraus auf Hersteller und Größe. Die
-   Benennung bei Vocaloid-Figuren ist stark standardisiert:
+**Ein Foto genügt.** „Verpackung fotografieren" macht in einem Zug:
 
-   | Erkannte Linie | Abgeleiteter Hersteller |
+1. **Strichcode** aus dem Bild lesen (`scanFromURLAsync`) – bei mehreren Funden
+   gewinnt der Code mit gültiger Prüfziffer.
+2. **Aufdruck lesen** per ML Kit, in **zwei Durchläufen**: einmal mit dem
+   japanischen Modell (Kanji/Kana), einmal mit dem lateinischen. Beide
+   Ergebnisse werden zusammengeführt, doppelte Zeilen fallen weg.
+3. **Auswerten** – japanische Kartons folgen festen Mustern, die sich
+   verlässlich lesen lassen:
+
+   | Aufdruck | Wird zu |
    |---|---|
-   | Nendoroid, Nendoroid Doll, POP UP PARADE | Good Smile Company |
-   | figma | Max Factory |
-   | Luminasta, Wonderland, Super Premium Figure | SEGA |
-   | Noodle Stopper, Trio-Try-iT, BiCute Bunnies | FuRyu |
-   | Ichiban Kuji | BANDAI SPIRITS |
+   | `2026年3月発売` | Erscheinungsdatum 2026-03-01 |
+   | `全高約180mm` | Größe 180 mm |
+   | `1/7スケール`, `8分の1` | Maßstab 1/7 bzw. 1/8 |
+   | `ノンスケール` | Non-Scale |
+   | `¥7,800`, `12,000円` | Preisnotiz (siehe unten) |
+   | `JAN 4571245299154` | Barcode, wenn die Prüfziffer stimmt |
+   | `ねんどろいど` | Nendoroid → Good Smile Company |
+   | `グッドスマイルカンパニー` | Hersteller |
+   | `初音ミク` | Charakter |
 
-   Dazu Charaktere (Hatsune Miku, Kagamine Rin/Len, Megurine Luka, MEIKO,
-   KAITO, Kasane Teto – auch in japanischer Schreibweise), Reihen (Snow Miku,
-   Racing Miku, Magical Mirai, Project SEKAI …) und Maßstab (`1/7`, `18 cm`).
-3. **Farben** werden aus dem Foto ermittelt (6×6×6-Quantisierung, ähnliche Töne
-   verschmolzen, heller Hintergrund ignoriert) und deutsch benannt – Mikus
-   `#39C5BB` landet als „Türkis" und ist damit auch durchsuchbar.
+   Zeichen voller Breite (`１／７`, `２０２６年`) werden vorher normalisiert.
 
-Gefüllte Felder werden dabei **nie** überschrieben; alles bleibt ein Vorschlag,
-den man im Formular bestätigt. Ohne OCR-fähigen Build funktioniert „Aus dem
-Namen ableiten" genauso.
+4. **Farben** aus dem Foto ermitteln und deutsch benennen – Mikus `#39C5BB`
+   wird „Türkis" und ist damit durchsuchbar.
+
+Produktlinien verraten den Hersteller: Nendoroid und POP UP PARADE → Good Smile
+Company, figma → Max Factory, Luminasta und Wonderland → SEGA, Noodle Stopper →
+FuRyu, Ichiban Kuji → BANDAI SPIRITS.
+
+Gefüllte Felder werden dabei **nie** überschrieben; alles bleibt ein Vorschlag.
+Der Yen-Preis vom Karton landet bewusst in den Notizen statt im UVP-Feld – das
+rechnet in Euro, und eine stille Umrechnung wäre schlicht falsch.
+
+Das geht auch **nachträglich**: Figuren, die man zuerst nur ausgepackt
+fotografiert hat, bekommen über „Verpackung auswerten" auf der Detailseite
+Barcode und fehlende Angaben verpasst, sobald der Karton wieder auftaucht.
+
+### Pflichtfeld ist nur der Name
+
+Charakter, Zustand, Kaufdatum, Kaufpreis und Lagerort liegen hinter „Weitere
+Angaben (optional)" – zum Anlegen einer Figur braucht es nichts davon.
 
 ## Datenmodell
 
@@ -202,7 +223,7 @@ Gerätewechsel also weiter.
 npm install
 npm start          # Metro-Bundler
 npm run typecheck  # tsc --noEmit
-npm test           # 121 Tests: Signaturen, Farben, Parser, Barcode-Prüfziffern
+npm test           # 154 Tests: Signaturen, Farben, japanischer Parser, Barcodes
 ```
 
 ### Projektstruktur
@@ -218,7 +239,7 @@ src/
     imagehash.ts            dHash, Histogramm, Ranking  (rein, ohne RN – testbar)
     colors.ts               Dominante Farben + Benennung (rein – testbar)
     figuremeta.ts           Produktlinien-/Charakter-Parser, EAN-Prüfung (rein – testbar)
-    ocr.ts                  Texterkennung auf dem Karton (ML Kit, mit Fallback)
+    ocr.ts                  Texterkennung, japanisch + lateinisch (ML Kit, mit Fallback)
     barcodeFromImage.ts     Barcode aus einem Foto lesen (scanFromURLAsync)
     signature.ts            Pixel aus Fotos lesen (ImageManipulator + UPNG)
     backup.ts               Export/Import
@@ -247,3 +268,13 @@ PNG-Dateien prüfbar – inklusive Robustheit gegen Belichtungs- und Rauschände
   ONNX Runtime oder ExecuTorch. Das Schema (`signatures.hist`) nimmt längere
   Vektoren ohne Migration auf.
 - **Sync** über Supabase, falls die Sammlung auf mehreren Geräten leben soll.
+
+## Ein gepatchtes Paket
+
+`patches/@react-native-ml-kit+text-recognition+2.0.0.patch` ergänzt dem Modul
+den unter AGP 8 verlangten `namespace`, entfernt das nicht mehr unterstützte
+`package`-Attribut aus dem Manifest und wirft die Modelle für Chinesisch,
+Devanagari und Koreanisch heraus – die App braucht nur Japanisch und
+Lateinisch, und jedes Modell wiegt im APK.
+
+`patch-package` läuft über `postinstall`, greift also auch bei `npm ci` im CI.
