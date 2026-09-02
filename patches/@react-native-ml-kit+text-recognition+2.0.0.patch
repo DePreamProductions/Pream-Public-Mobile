@@ -35,3 +35,38 @@ index a088559..35c4548 100644
 +<manifest xmlns:android="http://schemas.android.com/apk/res/android">
  
  </manifest>
+diff --git a/node_modules/@react-native-ml-kit/text-recognition/android/src/main/java/com/rnmlkit/textrecognition/TextRecognitionModule.java b/node_modules/@react-native-ml-kit/text-recognition/android/src/main/java/com/rnmlkit/textrecognition/TextRecognitionModule.java
+index 004bfb3..58cd5bb 100644
+--- a/node_modules/@react-native-ml-kit/text-recognition/android/src/main/java/com/rnmlkit/textrecognition/TextRecognitionModule.java
++++ b/node_modules/@react-native-ml-kit/text-recognition/android/src/main/java/com/rnmlkit/textrecognition/TextRecognitionModule.java
+@@ -25,10 +25,7 @@ import com.google.mlkit.vision.text.Text;
+ import com.google.mlkit.vision.text.TextRecognition;
+ import com.google.mlkit.vision.text.TextRecognizer;
+ import com.google.mlkit.vision.text.TextRecognizerOptionsInterface;
+-import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+-import com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions;
+ import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions;
+-import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions;
+ import com.google.mlkit.vision.text.latin.TextRecognizerOptions;
+ 
+ import java.io.IOException;
+@@ -144,15 +141,13 @@ public class TextRecognitionModule extends ReactContextBaseJavaModule {
+             return TextRecognizerOptions.DEFAULT_OPTIONS;
+         }
+ 
++        // Chinesisch, Devanagari und Koreanisch sind in diesem Build nicht
++        // enthalten (siehe patches/) - die App braucht nur Japanisch und
++        // Lateinisch, und jedes Modell wiegt im APK. Alles andere faellt auf
++        // Lateinisch zurueck.
+         switch (script) {
+-            case "Chinese":
+-                return new ChineseTextRecognizerOptions.Builder().build();
+-            case "Devanagari":
+-                return new DevanagariTextRecognizerOptions.Builder().build();
+             case "Japanese":
+                 return new JapaneseTextRecognizerOptions.Builder().build();
+-            case "Korean":
+-                return new KoreanTextRecognizerOptions.Builder().build();
+             default:
+                 return TextRecognizerOptions.DEFAULT_OPTIONS;
+         }

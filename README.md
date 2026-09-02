@@ -223,7 +223,7 @@ Gerätewechsel also weiter.
 npm install
 npm start          # Metro-Bundler
 npm run typecheck  # tsc --noEmit
-npm test           # 154 Tests: Signaturen, Farben, japanischer Parser, Barcodes
+npm test           # Patch-Prüfung + 154 Tests: Signaturen, Farben, Parser, Barcodes
 ```
 
 ### Projektstruktur
@@ -278,3 +278,10 @@ Devanagari und Koreanisch heraus – die App braucht nur Japanisch und
 Lateinisch, und jedes Modell wiegt im APK.
 
 `patch-package` läuft über `postinstall`, greift also auch bei `npm ci` im CI.
+
+`scripts/check-patched-module.ts` prüft, dass der Patch in sich stimmig ist:
+jede im Java-Quelltext importierte Schrift muss auch als Gradle-Abhängigkeit
+deklariert sein, und umgekehrt. Anlass war ein Build, der scheiterte, weil die
+Abhängigkeiten entfernt waren, die Importe aber blieben – das fiel erst nach
+drei Minuten Gradle auf. Die Prüfung läuft als erster Schritt von `npm test`
+und meldet es in Sekunden.

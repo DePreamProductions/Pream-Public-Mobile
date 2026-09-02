@@ -48,7 +48,9 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
-      - name: Tests (Bilderkennung, Farben, Metadaten)
+      # Läuft vor Gradle: prüft u. a., ob der Patch am OCR-Modul stimmig ist.
+      # Das kostet Sekunden statt drei Minuten Build.
+      - name: Tests (Patch, Bilderkennung, Farben, Metadaten)
         run: npm test
 
       - name: Natives Android-Projekt erzeugen
